@@ -6,6 +6,8 @@ O app não faz diagnóstico, não envia respostas a um servidor e não substitui
 
 ## Executar
 
+Opcional (PC Linux): `tools/baixar_voz.sh` baixa a voz neural pt-BR (~80 MB). Sem ela, o app usa a voz do sistema.
+
 Abra a pasta no editor do Godot 4.7 e pressione **F5**, ou pela linha de comando:
 
 ```sh
@@ -34,12 +36,13 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 - Fluxo em 8 passos com histórico ("jornada"), **Voltar**, **Corrigir**, **Nova triagem** e resumo.
 - Modos **Normal**, **Criança** e **Letra grande e alto contraste**; tema Auto/Claro/Escuro (Auto segue o sistema); **A+**.
-- **Voz** em pt-BR pela síntese de fala do sistema (`scripts/speech.gd`; no Linux usa o speech-dispatcher).
-  Cada fala começa 0,6 s depois do evento (se outra chegar antes, só a mais recente é dita). A voz é escolhida
-  pelo nome — "Portuguese (Brazil)" sem variantes — e fala mais devagar (taxa 0,72). No Linux a voz do sistema
-  é o eSpeak-NG, que soa robótica; no Windows e no macOS são usadas as vozes pt-BR instaladas (prefere as "Natural").
-- Modelo 3D MakeHuman com ajuste de silhueta feminina/masculina, rotação por arraste, controle deslizante,
-  zoom, seleção por toque e lista acessível de regiões (frente e costas, incluindo "Bumbum").
+- **Voz** em pt-BR (`scripts/speech.gd`). Cada fala começa 0,6 s depois do evento; se outra chegar antes,
+  só a mais recente é dita.
+  - **No PC:** voz neural [Piper](https://github.com/rhasspy/piper) `pt_BR-faber-medium`, offline (pasta `tts/`,
+    ver `tts/LEIAME.md`). Um único processo fica aberto e gera cada frase em ~0,1–0,3 s; as falas ficam em
+    cache em `user://tts_cache`. O pacote incluído é para Linux x86_64 — para Windows/macOS, troque `tts/piper/`.
+  - **Sem o Piper (celular, web ou PC sem a pasta `tts/`):** voz do sistema, escolhida pelo nome
+    ("Portuguese (Brazil)" sem variantes; prefere vozes "Natural" no Windows), mais devagar (taxa 0,72).
 - Envio do resumo por e-mail (`mailto:`), SMS (`sms:`) ou cópia para a área de transferência.
 - Botão fixo **Preciso de ajuda agora** com tela vermelha (Esc fecha).
 - Layout responsivo com os mesmos pontos de quebra do CSS (760 px e 560 px).
@@ -59,10 +62,47 @@ godot --headless --path . -s res://tests/run_tests.gd
 - **Câmera:** arrastar para os lados gira; para cima/baixo inclina (ver o pé de cima, por exemplo); roda do mouse,
   pinça ou botões + e − aproximam (até 4×) no ponto indicado; botão direito ou dois dedos deslocam.
   Atalhos de vista: Corpo inteiro, Cabeça, Tronco, Braços, Pernas e Pés.
-- **Desenho do corpo:** pele fosca com espalhamento subsuperficial, oclusão ambiente, sombra suave no chão e
+- **Desenho do corpo:** pele fosca, oclusão ambiente, sombra suave no chão e
   olhos com íris (`models/makehuman-eyes.obj`, extraídos do mesmo modelo MakeHuman).
 - **"Corpo todo ou não sei"** fica acima da barra de rotação (no lugar de −30°/Frente/Costas/+30°) e,
   quando marcado, tinge o corpo inteiro.
+
+## Celular (Android/iOS) e web
+
+O projeto roda nos três renderizadores do Godot — **Forward+** (PC), **Mobile** (Android/iOS) e
+**Compatibility** (web e aparelhos antigos) — com o mesmo aspecto do corpo (testado no PC com
+`--rendering-method mobile` e `--rendering-method gl_compatibility`). No Mobile fica desligada só a oclusão
+ambiente.
+
+- Layout responsivo (pontos de quebra de 760 px e 560 px), orientação livre (retrato ou paisagem) e interface
+  escalada pela densidade da tela (`--ui-scale=2` depois de `--` simula isso no PC).
+- Toque: tocar marca a região; arrastar gira/inclina; pinça amplia; dois dedos deslocam. A etiqueta com o nome
+  da região aparece depois do toque (não há "passar o mouse" em telas de toque).
+- Voz: a do sistema (no Android, o motor de voz do Google em pt-BR). O Piper não roda em celular nem na web.
+- E-mail e SMS abrem os apps do aparelho.
+- Botão/gesto "voltar" do Android: fecha a ajuda, volta um passo ou, no início, sai do app.
+- Teclado virtual: ao digitar o nome, a página rola para o campo não ficar escondido.
+- Nenhuma permissão é pedida (nem internet).
+
+### Gerar e instalar o APK (Android)
+
+Configuração já pronta: `export_presets.cfg` (pacote `com.triagemacessivel.app`, arm64-v8a e armeabi-v7a,
+ícones adaptativos em `icons/`) e `tools/build_android.sh`.
+
+```sh
+tools/build_android.sh            # gera build/android/triagem-acessivel.apk
+tools/build_android.sh --install  # gera, instala e abre no celular conectado por USB
+```
+
+Para instalar no celular: ative *Opções do desenvolvedor → Depuração USB* no aparelho, conecte o cabo e
+aceite a autorização no celular. Também dá para copiar o APK para o celular e abri-lo (permitindo
+"instalar apps desconhecidos").
+
+O APK é assinado com a chave de **depuração** (`~/.android/debug.keystore`). Para publicar na Play Store,
+crie uma chave de release e use o formato AAB.
+
+Para exportar pelo editor: *Editor → Configurações do editor → Exportar → Android*, aponte
+"Android SDK Path" para `~/Android/Sdk`, e use *Projeto → Exportar...*.
 
 ## Diferenças em relação à versão web
 

@@ -257,4 +257,7 @@ func _test_speech() -> void:
 		{"name": "Microsoft Maria - Portuguese (Brazil)", "id": "maria", "language": "pt-BR"},
 		{"name": "Microsoft Francisca Online (Natural) - Portuguese (Brazil)", "id": "francisca", "language": "pt-BR"},
 	]
-	eq(Speech.pick_voice(windows), "francisca", "prefere voz natural quando existe")
+	eq(Speech.pick_voice(windows), "maria", "evita voz na nuvem (precisa de internet)")
+	windows.append({"name": "Microsoft Thalita (Natural) - Portuguese (Brazil)", "id": "thalita", "language": "pt-BR"})
+	eq(Speech.pick_voice(windows), "thalita", "prefere voz natural instalada")
+	eq(Speech.pick_voice([{"name": "Luciana (Enhanced)", "id": "luciana", "language": "pt-BR"}, {"name": "Luciana", "id": "l2", "language": "pt-BR"}]), "luciana", "macOS: voz aprimorada")

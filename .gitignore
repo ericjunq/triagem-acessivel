@@ -1,3 +1,9 @@
 # Godot 4+ specific ignores
 .godot/
 /android/
+/build/
+
+# Voz neural: baixada por tools/baixar_voz.sh (binários grandes, não versionados)
+/tts/piper/
+/tts/voices/*.onnx
+/tts/voices/*.onnx.json

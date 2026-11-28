@@ -45,6 +45,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	get_window().title = "Triagem Acessível — seu cuidado, no seu tempo"
 	get_window().min_size = Vector2i(320, 480)
+	get_window().content_scale_factor = _ui_scale()
 	theme = Theme.new()
 
 	# Cabeçalho fixo (Voltar, tema, voz e tamanho da letra) acima da área rolável.
@@ -112,6 +113,17 @@ func _exit_tree() -> void:
 			node.free()
 
 
+## Escala da interface. Em celulares, segue a densidade da tela (160 dpi = 1×), para o texto e os
+## botões terem o tamanho físico certo. `--ui-scale=N` (depois de `--`) força um valor para testes.
+static func _ui_scale() -> float:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--ui-scale="):
+			return maxf(0.5, arg.get_slice("=", 1).to_float())
+	if OS.has_feature("mobile"):
+		return clampf(DisplayServer.screen_get_dpi() / 160.0, 1.0, 4.0)
+	return 1.0
+
+
 func _on_system_theme_changed() -> void:
 	if state.theme == "auto":
 		_render.call_deferred()
@@ -119,6 +131,57 @@ func _on_system_theme_changed() -> void:
 
 func _on_viewport_resized() -> void:
 	_resize_timer.start()
+
+
+## Botão/gesto "voltar" do Android: fecha a ajuda, volta um passo ou, no início, sai do app.
+## (Requer `application/config/quit_on_go_back = false` no projeto.)
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		handle_back_request()
+
+
+func handle_back_request() -> void:
+	if state.help_open:
+		dispatch({"type": "CLOSE_HELP"})
+	elif state.step > 0 and not state.history.is_empty():
+		dispatch({"type": "BACK"})
+	else:
+		get_tree().quit()
+
+
+var _keyboard_height := 0
+
+
+## Teclado virtual (celular): abre espaço no fim da página e rola até o campo com foco.
+func _process(_delta: float) -> void:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		return
+	var height := DisplayServer.virtual_keyboard_get_height()
+	if height == _keyboard_height:
+		return
+	_keyboard_height = height
+	var scale := get_window().content_scale_factor
+	var logical := int(height / maxf(scale, 0.01))
+	_keyboard_spacer_height = logical
+	if is_instance_valid(_keyboard_spacer):
+		_keyboard_spacer.custom_minimum_size.y = logical
+	if logical > 0:
+		_reveal_focused_above_keyboard.call_deferred(logical)
+
+
+var _keyboard_spacer: Control
+var _keyboard_spacer_height := 0
+
+
+func _reveal_focused_above_keyboard(keyboard: int) -> void:
+	await get_tree().process_frame
+	var focused := get_viewport().gui_get_focus_owner()
+	if focused == null or not _scroll.is_ancestor_of(focused):
+		return
+	var visible_bottom := _scroll.size.y - keyboard - 16
+	var control_bottom := focused.global_position.y - _scroll.global_position.y + focused.size.y
+	if control_bottom > visible_bottom:
+		_scroll.scroll_vertical += int(control_bottom - visible_bottom)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -153,14 +216,21 @@ func _run_effects(previous: Dictionary) -> void:
 		_stop_speaking()
 	if state.help_open:
 		if not previous.help_open:
-			_overlay_close.grab_focus.call_deferred()
+			_focus_later.call_deferred("overlay_close")
 			_speak("Preciso de ajuda. Mostre esta tela a um profissional de saúde.")
 		return
 	if previous.help_open:
-		_urgent_button.grab_focus.call_deferred()
+		_focus_later.call_deferred("urgent")
 	if previous.step != state.step:
 		_repeat_question()
 		_scroll_to_question()
+
+
+## Dá foco depois que a tela terminar de ser (re)montada; o botão pode ter sido recriado.
+func _focus_later(which: String) -> void:
+	var control: Control = _overlay_close if which == "overlay_close" else _urgent_button
+	if is_instance_valid(control) and control.is_inside_tree() and control.is_visible_in_tree():
+		control.grab_focus()
 
 
 func _speak(text: String) -> void:
@@ -611,6 +681,8 @@ func _render() -> void:
 	_page.add_child(_centered(_build_comfort_strip(), _section_width()))
 	_page.add_child(_centered(_build_footer(), _section_width()))
 	_page.add_child(_gap(112))
+	_keyboard_spacer = _gap(_keyboard_spacer_height)
+	_page.add_child(_keyboard_spacer)
 	_page.queue_redraw()
 
 	_build_urgent_bar()

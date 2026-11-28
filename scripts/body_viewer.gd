@@ -14,8 +14,12 @@ signal zoom_changed(zoom: float)
 const MODEL_PATH := "res://models/makehuman-body.obj"
 const EYES_PATH := "res://models/makehuman-eyes.obj"
 const SKIN_COLOR := Color("c98e72")
-const CONTRAST_SKIN := Color("f2f2f2")
-const PAIN_COLOR := Color("e2483f")
+const CONTRAST_SKIN := Color("8a8a8a")   # cinza: contrasta com o fundo preto e com as marcas amarelas
+## Vermelho forte para as regiões marcadas (bem visível sobre qualquer tom de pele e iluminação).
+const PAIN_COLOR := Color("d42a2a")
+const MARK_GLOW := 0.36     # brilho próprio das regiões marcadas (não somem na sombra)
+const SELECTED_WEIGHT := 1.0
+const HOVER_WEIGHT := 0.35
 const CONTRAST_COLOR := Color("ffe600")
 const DRAG_THRESHOLD := 5.0
 const DEGREES_PER_PIXEL := 0.75
@@ -47,7 +51,7 @@ var _rotation_root: Node3D
 var _body: Node3D
 var _body_mesh_instance: MeshInstance3D
 var _eyes_instance: MeshInstance3D
-var _skin_material: StandardMaterial3D
+var _skin_material: ShaderMaterial
 var _status_label: Label
 var _hover_chip: PanelContainer
 var _hover_label: Label
@@ -150,8 +154,13 @@ func _build_scene() -> void:
 	environment.ambient_light_energy = 0.42
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
 	environment.tonemap_exposure = 1.0
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		# Web e aparelhos antigos: a luz é calculada de outro jeito e "estoura" a pele.
+		environment.tonemap_exposure = 0.78
+		environment.ambient_light_energy = 0.3
 	# Oclusão ambiente: dá volume a dobras (axilas, joelhos, dedos, rosto).
-	environment.ssao_enabled = true
+	# O renderizador Mobile (Android/iOS) não tem SSAO; evita o aviso.
+	environment.ssao_enabled = RenderingServer.get_current_rendering_method() != "mobile"
 	environment.ssao_radius = 0.35
 	environment.ssao_intensity = 1.6
 	environment.ssao_power = 1.4
@@ -199,19 +208,8 @@ func _build_scene() -> void:
 	_body = Node3D.new()
 	_rotation_root.add_child(_body)
 
-	# Pele fosca com espalhamento subsuperficial; a cor (e o destaque) vem das cores dos vértices.
-	_skin_material = StandardMaterial3D.new()
-	_skin_material.vertex_color_use_as_albedo = true
-	_skin_material.vertex_color_is_srgb = true
-	_skin_material.albedo_color = Color.WHITE
-	_skin_material.roughness = 0.72
-	_skin_material.metallic_specular = 0.32
-	_skin_material.subsurf_scatter_enabled = true
-	_skin_material.subsurf_scatter_strength = 0.16
-	_skin_material.subsurf_scatter_skin_mode = true
-	_skin_material.rim_enabled = true
-	_skin_material.rim = 0.1
-	_skin_material.rim_tint = 0.6
+	# Pele fosca; a cor (e o destaque) vem das cores dos vértices.
+	_skin_material = _skin_shader_material()
 
 	_body_mesh_instance = MeshInstance3D.new()
 	_body_mesh_instance.material_override = _skin_material
@@ -279,6 +277,38 @@ func _unshaded_material(color: Color) -> StandardMaterial3D:
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.albedo_color = color
+	return material
+
+
+## Pele: cor (com as marcas) vem dos vértices em sRGB; o alfa do vértice é a intensidade da marca,
+## que vira brilho próprio para o vermelho continuar forte mesmo nas partes em sombra.
+func _skin_shader_material() -> ShaderMaterial:
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode cull_back;
+uniform vec3 mark_color : source_color = vec3(0.83, 0.16, 0.16);
+uniform float mark_glow = 0.5;
+uniform bool convert_srgb = true;
+vec3 srgb_to_linear(vec3 c) {
+	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+void fragment() {
+	float mark = COLOR.a;
+	ALBEDO = convert_srgb ? srgb_to_linear(COLOR.rgb) : COLOR.rgb;
+	ROUGHNESS = mix(0.72, 0.55, mark);
+	SPECULAR = 0.32;
+	RIM = 0.1;
+	RIM_TINT = 0.6;
+	EMISSION = mark_color * mark * mark_glow;
+}
+"""
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	material.set_shader_parameter("mark_color", PAIN_COLOR)
+	material.set_shader_parameter("mark_glow", MARK_GLOW)
+	# No renderizador Compatibility (web/aparelhos antigos) a cor do vértice já chega convertida.
+	material.set_shader_parameter("convert_srgb", RenderingServer.get_current_rendering_method() != "gl_compatibility")
 	return material
 
 
@@ -490,22 +520,28 @@ func _refresh_colors() -> void:
 	region_tint.resize(_region_names.size())
 	for label in _selected:
 		if _region_index.has(label):
-			region_tint[_region_index[label]] = 0.72
+			region_tint[_region_index[label]] = SELECTED_WEIGHT
 	if _hovered != "" and _region_index.has(_hovered):
 		var i: int = _region_index[_hovered]
-		region_tint[i] = maxf(region_tint[i], 0.3) + (0.12 if region_tint[i] > 0 else 0.0)
-	var base_skin := skin.lerp(mark, 0.4) if whole else skin
+		region_tint[i] = maxf(region_tint[i], HOVER_WEIGHT)
+	_skin_material.set_shader_parameter("mark_color", mark)
+	_skin_material.set_shader_parameter("mark_glow", 0.25 if hc else MARK_GLOW)
+	var base_skin := skin.lerp(mark, 0.45) if whole else skin
+	var base_glow := 0.3 if whole else 0.0
 	var weights := PackedFloat32Array()
 	weights.resize(_vertex_regions.size())
 	for i in _vertex_regions.size():
 		var r := _vertex_regions[i]
 		if r >= 0:
-			weights[i] = minf(region_tint[r], 0.85)
+			weights[i] = region_tint[r]
 	weights = _smooth_weights(weights, 2)
 	var colors := PackedColorArray()
 	colors.resize(_vertex_regions.size())
 	for i in _vertex_regions.size():
-		colors[i] = base_skin.lerp(mark, weights[i])
+		var w := weights[i]
+		var color := base_skin.lerp(mark, w)
+		color.a = maxf(w, base_glow)
+		colors[i] = color
 
 	var arrays := _base_arrays.duplicate()
 	arrays[Mesh.ARRAY_VERTEX] = _shaped_vertices[_gender]
@@ -608,7 +644,17 @@ func _set_view(focus: Vector2, pitch := BASE_PITCH) -> void:
 # --- Entrada -----------------------------------------------------------------
 
 func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
+	# Em telas de toque o Godot também gera um "mouse" emulado; aqui o toque é tratado direto.
+	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION:
+		accept_event()
+		return
+	if event is InputEventScreenTouch:
+		_on_touch(event)
+		accept_event()
+	elif event is InputEventScreenDrag:
+		_on_touch_drag(event)
+		accept_event()
+	elif event is InputEventMouseButton:
 		match event.button_index:
 			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
 				if event.pressed:
@@ -616,37 +662,13 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
 				if event.pressed:
-					if _view_tween:
-						_view_tween.kill()
-					_pointer_down = true
-					_pointer_button = event.button_index
-					_pointer_moved = false
-					_pointer_start = event.position
-					_pointer_last = event.position
-					_pointer_start_angle = _angle
+					_begin_drag(event.position, event.button_index)
 				elif _pointer_down and event.button_index == _pointer_button:
-					_pointer_down = false
-					if _pointer_button == MOUSE_BUTTON_LEFT:
-						if _pointer_moved:
-							angle_committed.emit(_drag_angle(event.position))
-						else:
-							_pick(event.position)
+					_end_drag(event.position, false)
 				accept_event()
 	elif event is InputEventMouseMotion:
 		if _pointer_down:
-			var delta: Vector2 = event.position - _pointer_start
-			if absf(delta.x) + absf(delta.y) > DRAG_THRESHOLD:
-				_pointer_moved = true
-				_set_hovered("")
-			if _pointer_moved:
-				var step: Vector2 = event.position - _pointer_last
-				if _pointer_button == MOUSE_BUTTON_LEFT:
-					_rotation_root.rotation.y = deg_to_rad(_drag_angle(event.position))
-					_pitch += step.y * PITCH_PER_PIXEL
-					_update_camera()
-				else:
-					_pan(step)
-			_pointer_last = event.position
+			_continue_drag(event.position)
 		else:
 			_set_hovered(_region_under(event.position))
 		accept_event()
@@ -656,6 +678,108 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventPanGesture:
 		_pan(-event.delta * 8.0)
 		accept_event()
+
+
+# Gestos compartilhados por mouse e toque: arrastar com o botão esquerdo / um dedo gira e inclina;
+# com o botão direito ou do meio desloca; sem arrastar, é um toque que marca a região.
+func _begin_drag(position: Vector2, button: int) -> void:
+	if _view_tween:
+		_view_tween.kill()
+	_pointer_down = true
+	_pointer_button = button
+	_pointer_moved = false
+	_pointer_start = position
+	_pointer_last = position
+	_pointer_start_angle = _angle
+
+
+func _continue_drag(position: Vector2) -> void:
+	var delta: Vector2 = position - _pointer_start
+	if absf(delta.x) + absf(delta.y) > DRAG_THRESHOLD:
+		_pointer_moved = true
+		_set_hovered("")
+	if _pointer_moved:
+		var step: Vector2 = position - _pointer_last
+		if _pointer_button == MOUSE_BUTTON_LEFT:
+			_rotation_root.rotation.y = deg_to_rad(_drag_angle(position))
+			_pitch += step.y * PITCH_PER_PIXEL
+			_update_camera()
+		else:
+			_pan(step)
+	_pointer_last = position
+
+
+func _end_drag(position: Vector2, from_touch: bool) -> void:
+	_pointer_down = false
+	if _pointer_button != MOUSE_BUTTON_LEFT:
+		return
+	if _pointer_moved:
+		angle_committed.emit(_drag_angle(position))
+	else:
+		_pick(position, from_touch)
+
+
+# --- Toque (vários dedos) ----------------------------------------------------------
+
+var _touches := {}             # índice do dedo -> posição
+var _pinch_distance := 0.0
+var _pinch_center := Vector2.ZERO
+var _multi_touch := false      # houve dois dedos neste gesto (então não é um toque simples)
+
+
+func _on_touch(event: InputEventScreenTouch) -> void:
+	if event.pressed:
+		_touches[event.index] = event.position
+	else:
+		_touches.erase(event.index)
+	match _touches.size():
+		1:
+			var position: Vector2 = _touches.values()[0]
+			if event.pressed and not _multi_touch:
+				_begin_drag(position, MOUSE_BUTTON_LEFT)
+			elif not event.pressed:
+				# Saiu um dos dois dedos: continua só deslocando a partir do dedo restante, sem marcar nada.
+				_begin_drag(position, MOUSE_BUTTON_RIGHT)
+				_pointer_moved = true
+		2:
+			_multi_touch = true
+			if _pointer_down and _pointer_button == MOUSE_BUTTON_LEFT and _pointer_moved:
+				angle_committed.emit(_drag_angle(_pointer_last))
+			_pointer_down = false
+			_set_hovered("")
+			_start_pinch()
+		0:
+			if _pointer_down:
+				if _multi_touch:
+					_pointer_down = false
+				else:
+					_end_drag(event.position, true)
+			if _multi_touch:
+				zoom_changed.emit(_zoom)
+			_multi_touch = false
+
+
+func _on_touch_drag(event: InputEventScreenDrag) -> void:
+	if not _touches.has(event.index):
+		return
+	_touches[event.index] = event.position
+	if _touches.size() >= 2:
+		var points: Array = _touches.values()
+		var distance: float = (points[0] as Vector2).distance_to(points[1])
+		var center: Vector2 = ((points[0] as Vector2) + (points[1] as Vector2)) / 2.0
+		if _pinch_distance > 1.0 and distance > 1.0:
+			_zoom_at(center, distance / _pinch_distance, false)
+		_pan(center - _pinch_center)
+		_pinch_distance = distance
+		_pinch_center = center
+	elif _pointer_down:
+		_continue_drag(event.position)
+
+
+func _start_pinch() -> void:
+	var points: Array = _touches.values()
+	_pinch_distance = (points[0] as Vector2).distance_to(points[1])
+	_pinch_center = ((points[0] as Vector2) + (points[1] as Vector2)) / 2.0
 
 
 func _drag_angle(position: Vector2) -> float:
@@ -690,10 +814,20 @@ func _region_under(screen_position: Vector2) -> String:
 	return _region_names[region] if region >= 0 else ""
 
 
-func _pick(screen_position: Vector2) -> void:
+var _chip_timer: SceneTreeTimer
+
+
+func _pick(screen_position: Vector2, from_touch := false) -> void:
 	var label := _region_under(screen_position)
 	if label != "":
 		region_clicked.emit(label)
 		# Atualiza a etiqueta (marcada/desmarcada) depois que o estado mudar.
 		_hovered = ""
 		_set_hovered.call_deferred(label)
+		if from_touch:
+			# Sem "passar o mouse" no toque: a etiqueta e o realce somem sozinhos depois de 2 s.
+			var timer := get_tree().create_timer(2.0)
+			_chip_timer = timer
+			timer.timeout.connect(func():
+				if _chip_timer == timer and _hovered == label:
+					_set_hovered(""))
