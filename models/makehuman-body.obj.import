@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dgwhqqxmxw51s"
+path="res://.godot/imported/makehuman-body.obj-17cf1ba7b347205f5b109dd4c023a92f.mesh"
+
+[deps]
+
+files=["res://.godot/imported/makehuman-body.obj-17cf1ba7b347205f5b109dd4c023a92f.mesh"]
+
+source_file="res://models/makehuman-body.obj"
+dest_files=["res://.godot/imported/makehuman-body.obj-17cf1ba7b347205f5b109dd4c023a92f.mesh", "res://.godot/imported/makehuman-body.obj-17cf1ba7b347205f5b109dd4c023a92f.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false
