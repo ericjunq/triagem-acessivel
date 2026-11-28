@@ -6,7 +6,13 @@ O app não faz diagnóstico, não envia respostas a um servidor e não substitui
 
 ## Executar
 
-Opcional (PC Linux): `tools/baixar_voz.sh` baixa a voz neural pt-BR (~80 MB). Sem ela, o app usa a voz do sistema.
+> **Depois de clonar, instale a voz neural** (~85 MB, uma vez só). Os arquivos dela não ficam no Git;
+> sem eles, o app usa a voz do sistema — no Linux, a do eSpeak, que soa robótica.
+>
+> - Linux ou macOS: `tools/baixar_voz.sh`
+> - Windows (PowerShell, na pasta do projeto): `powershell -ExecutionPolicy Bypass -File tools\baixar_voz.ps1`
+>
+> O script baixa o Piper e a voz `pt_BR-faber-medium` das fontes oficiais, confere os checksums e faz um teste.
 
 Abra a pasta no editor do Godot 4.7 e pressione **F5**, ou pela linha de comando:
 
@@ -40,7 +46,8 @@ godot --headless --path . -s res://tests/run_tests.gd
   só a mais recente é dita.
   - **No PC:** voz neural [Piper](https://github.com/rhasspy/piper) `pt_BR-faber-medium`, offline (pasta `tts/`,
     ver `tts/LEIAME.md`). Um único processo fica aberto e gera cada frase em ~0,1–0,3 s; as falas ficam em
-    cache em `user://tts_cache`. O pacote incluído é para Linux x86_64 — para Windows/macOS, troque `tts/piper/`.
+    cache em `user://tts_cache`. Instalada por `tools/baixar_voz.sh` (Linux x86_64/arm64, macOS) ou
+    `tools/baixar_voz.ps1` (Windows).
   - **Sem o Piper (celular, web ou PC sem a pasta `tts/`):** voz do sistema, escolhida pelo nome
     ("Portuguese (Brazil)" sem variantes; prefere vozes "Natural" no Windows), mais devagar (taxa 0,72).
 - Envio do resumo por e-mail (`mailto:`), SMS (`sms:`) ou cópia para a área de transferência.

@@ -171,6 +171,8 @@ func _start_piper() -> void:
 		return   # celulares e web: sem processos externos, usa a voz do sistema
 	var dir := find_tts_dir()
 	if dir == "":
+		print_rich("[color=yellow]Voz neural (Piper) não instalada: usando a voz do sistema, que pode soar robótica. "
+			+ "Para instalar, rode tools/baixar_voz.sh (Linux/macOS) ou tools\\baixar_voz.ps1 (Windows).[/color]")
 		return
 	_cache_dir = ProjectSettings.globalize_path("user://tts_cache")
 	DirAccess.make_dir_recursive_absolute(_cache_dir)
