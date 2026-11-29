@@ -15,15 +15,21 @@ const MODEL_PATH := "res://models/makehuman-body.obj"
 const EYES_PATH := "res://models/makehuman-eyes.obj"
 const SKIN_COLOR := Color("eaa98a")      # tom de "boneco": claro, quente e suave
 const CONTRAST_SKIN := Color("8a8a8a")   # cinza: contrasta com o fundo preto e com as marcas amarelas
-## Roupinha (camiseta, bermuda, tênis) e cabelo, na ordem de BodyRegions.Clothing a partir de SHIRT.
-const CLOTHES := [Color("ffd25e"), Color("5b8def"), Color("f7f7fb"), Color("6b4429")]
-const CONTRAST_CLOTHES := [Color("b0b0b0"), Color("666666"), Color("d6d6d6"), Color("5a5a5a")]
-const BLUSH_COLOR := Color("f08a8a")
-const BLUSH_CENTERS: Array[Vector2] = [Vector2(0.062, 3.125), Vector2(-0.062, 3.125)]
-const BLUSH_RADIUS := 0.034
+## Roupa e detalhes do boneco, pintados pixel a pixel pelo shader (nome do uniform -> cor).
+const OUTFIT := {
+	"skin": SKIN_COLOR, "shirt": Color("ffd25e"), "trim": Color("f5a524"), "emblem": Color("8a63d2"),
+	"shorts": Color("5b8def"), "shorts_trim": Color("3e6fd8"), "shoes": Color("8a63d2"), "sole": Color("fbfbff"),
+	"hair": Color("6b4429"), "blush": Color("f08a8a"),
+}
+const CONTRAST_OUTFIT := {
+	"skin": CONTRAST_SKIN, "shirt": Color("b4b4b4"), "trim": Color("dcdcdc"), "emblem": Color("ffffff"),
+	"shorts": Color("666666"), "shorts_trim": Color("4a4a4a"), "shoes": Color("d6d6d6"), "sole": Color("ffffff"),
+	"hair": Color("555555"), "blush": CONTRAST_SKIN,
+}
 const OUTLINE_COLOR := Color("4a3a5c")   # contorno de desenho animado
 const SMILE_COLOR := Color("9c3d50")
-## Vermelho forte para as regiões marcadas (bem visível sobre qualquer tom de pele e iluminação).
+const BROW_COLOR := Color("3d2416")
+## Vermelho forte para as regiões marcadas (bem visível sobre qualquer cor de pele ou roupa).
 const PAIN_COLOR := Color("d42a2a")
 const MARK_GLOW := 0.36     # brilho próprio das regiões marcadas (não somem na sombra)
 const SELECTED_WEIGHT := 1.0
@@ -69,8 +75,12 @@ var _base_normals: PackedVector3Array
 var _base_arrays: Array
 var _indices: PackedInt32Array
 var _vertex_regions: PackedInt32Array      # índice em _region_names para cada vértice
-var _vertex_clothing: PackedByteArray      # BodyRegions.Clothing de cada vértice
-var _vertex_blush: PackedFloat32Array      # 0..1, bochechas rosadas
+var _vertex_uv: PackedVector2Array        # posição base (x, y), para o shader desenhar a roupa
+var _vertex_uv2: PackedVector2Array       # posição base z
+var _vertex_part: PackedColorArray         # parte do corpo em RGB (tronco, braço, perna)
+var _floor_material: StandardMaterial3D
+var _floor_ring_material: StandardMaterial3D
+var _brow_instance: MeshInstance3D
 var _outline_material: ShaderMaterial
 var _smile_instance: MeshInstance3D
 var _smile_material: StandardMaterial3D
@@ -174,9 +184,9 @@ func _build_scene() -> void:
 	# Oclusão ambiente: dá volume a dobras (axilas, joelhos, dedos, rosto).
 	# O renderizador Mobile (Android/iOS) não tem SSAO; evita o aviso.
 	environment.ssao_enabled = RenderingServer.get_current_rendering_method() != "mobile"
-	environment.ssao_radius = 0.35
-	environment.ssao_intensity = 1.6
-	environment.ssao_power = 1.4
+	environment.ssao_radius = 0.3
+	environment.ssao_intensity = 0.9
+	environment.ssao_power = 1.2
 	var world_environment := WorldEnvironment.new()
 	world_environment.environment = environment
 	_viewport.add_child(world_environment)
@@ -197,9 +207,20 @@ func _build_scene() -> void:
 	_add_light(Color("ffffff"), 0.6, Vector3(1.5, 4, -4))
 
 	# Chão: disco suave + "apanhador" de sombra (só a sombra dos pés aparece).
+	# Chão: um "tapetinho" redondo com borda, na cor de destaque da página.
+	# Opaco (cor já misturada com o fundo): objetos semitransparentes somem ou ficam cinza nos
+	# renderizadores Mobile e Compatibility quando o fundo da cena é transparente.
+	_floor_ring_material = _opaque_material(Color("f1ebfb"))
+	var floor_ring := MeshInstance3D.new()
+	floor_ring.mesh = _disc_mesh(1.22, 72)
+	floor_ring.material_override = _floor_ring_material
+	floor_ring.rotation.x = -PI / 2.0
+	floor_ring.position.y = -0.025
+	_viewport.add_child(floor_ring)
+	_floor_material = _opaque_material(Color("e6dcf7"))
 	var floor_disc := MeshInstance3D.new()
-	floor_disc.mesh = _disc_mesh(1.1, 64)
-	floor_disc.material_override = _unshaded_material(Color(Color("315e4e"), 0.12))
+	floor_disc.mesh = _disc_mesh(1.05, 72)
+	floor_disc.material_override = _floor_material
 	floor_disc.rotation.x = -PI / 2.0
 	floor_disc.position.y = -0.02
 	_viewport.add_child(floor_disc)
@@ -254,6 +275,15 @@ func _build_scene() -> void:
 	_smile_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_smile_instance.visible = false
 	_body.add_child(_smile_instance)
+	var brow_material := StandardMaterial3D.new()
+	brow_material.albedo_color = BROW_COLOR
+	brow_material.roughness = 0.8
+	brow_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_brow_instance = MeshInstance3D.new()
+	_brow_instance.material_override = brow_material
+	_brow_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_brow_instance.visible = false
+	_body.add_child(_brow_instance)
 
 	_status_label = Label.new()
 	_status_label.text = "Carregando modelo 3D..."
@@ -279,7 +309,12 @@ func _build_scene() -> void:
 
 
 ## Cores e tamanho de letra da etiqueta de região (seguem o tema da página).
-func set_theme_colors(card: Color, ink: Color, line: Color, font_size: int) -> void:
+## O chão mistura a cor de destaque (`accent`) com a cor de fundo atrás do boneco (`backdrop`).
+func set_theme_colors(card: Color, ink: Color, line: Color, font_size: int, accent := Color("734bd1"),
+		backdrop := Color.WHITE) -> void:
+	if _floor_material:
+		_floor_material.albedo_color = backdrop.lerp(accent, 0.2)
+		_floor_ring_material.albedo_color = backdrop.lerp(accent, 0.09)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(card, 0.94)
 	style.border_color = line
@@ -304,36 +339,127 @@ func _add_light(color: Color, energy: float, from: Vector3) -> DirectionalLight3
 	return light
 
 
-func _unshaded_material(color: Color) -> StandardMaterial3D:
+func _opaque_material(color: Color) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.albedo_color = color
 	return material
 
 
-## Pele: cor (com as marcas) vem dos vértices em sRGB; o alfa do vértice é a intensidade da marca,
-## que vira brilho próprio para o vermelho continuar forte mesmo nas partes em sombra.
+## Pele e roupa do boneco, desenhadas pixel a pixel (bordas nítidas mesmo numa malha simples):
+## camiseta com gola, punhos, barra e estrelinha; bermuda com barra; tênis com sola; cabelo com franja
+## e bochechas rosadas. A posição base (UV, UV2.x) vem de cada vértice; a parte do corpo vem do RGB da
+## cor do vértice (tronco, braço, perna; o resto é cabeça), em pesos separados para a mistura entre partes
+## vizinhas não passar por uma terceira. O alfa é a intensidade da marca de dor, que também vira brilho
+## próprio para o vermelho continuar forte nas partes em sombra.
 func _skin_shader_material() -> ShaderMaterial:
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
 render_mode cull_back;
+uniform vec3 skin : source_color = vec3(0.92, 0.66, 0.54);
+uniform vec3 shirt : source_color = vec3(1.0, 0.82, 0.37);
+uniform vec3 trim : source_color = vec3(0.96, 0.65, 0.14);
+uniform vec3 emblem : source_color = vec3(0.54, 0.39, 0.82);
+uniform vec3 shorts : source_color = vec3(0.36, 0.55, 0.94);
+uniform vec3 shorts_trim : source_color = vec3(0.24, 0.44, 0.85);
+uniform vec3 shoes : source_color = vec3(0.54, 0.39, 0.82);
+uniform vec3 sole : source_color = vec3(0.98, 0.98, 1.0);
+uniform vec3 hair : source_color = vec3(0.42, 0.27, 0.16);
+uniform vec3 blush : source_color = vec3(0.94, 0.54, 0.54);
 uniform vec3 mark_color : source_color = vec3(0.83, 0.16, 0.16);
 uniform float mark_glow = 0.5;
-uniform bool convert_srgb = true;
-vec3 srgb_to_linear(vec3 c) {
-	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+uniform float whole_body = 0.0;
+
+varying vec3 base_pos;
+varying vec3 model_normal;
+varying vec3 part;
+
+const vec3 SHOULDER = vec3(0.36, 2.77, -0.19);
+const vec3 ELBOW = vec3(0.637, 2.431, -0.192);
+const float SHIRT_HEM = 1.95;
+const float SHORTS_HEM = 1.38;
+
+void vertex() {
+	base_pos = vec3(UV.x, UV.y, UV2.x);
+	part = COLOR.rgb;
+	model_normal = NORMAL;
 }
+
+// 1 onde d > 0, com borda suavizada de cerca de um pixel.
+float edge(float d) {
+	float w = max(fwidth(d), 1e-5);
+	return clamp(d / w + 0.5, 0.0, 1.0);
+}
+
+// Distância até uma estrela de 5 pontas (negativa dentro).
+float star(vec2 p, float r, float rf) {
+	const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+	const vec2 k2 = vec2(-0.809016994375, -0.587785252292);
+	p.x = abs(p.x);
+	p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+	p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+	p.x = abs(p.x);
+	p.y -= r;
+	vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+	float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+	return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
+
 void fragment() {
+	vec3 p = base_pos;
+	vec3 n = normalize(model_normal);
+	float ax = abs(p.x);
+
+	// Tronco: camiseta (gola, barra e estrela no peito) e, abaixo da barra, bermuda.
+	// Gola redonda: baixa no meio e subindo rápido dos lados do pescoço (cobre os ombros).
+	float neck_line = mix(2.80, 2.765, smoothstep(-0.3, 0.3, n.z)) + 3.0 * p.x * p.x
+		+ 0.1 * smoothstep(0.05, 0.1, ax);
+	float below_neck = edge(neck_line - p.y);
+	float above_hem = edge(p.y - SHIRT_HEM);
+	vec3 torso = mix(shorts, shirt, above_hem);
+	torso = mix(torso, trim, above_hem * (1.0 - edge(p.y - SHIRT_HEM - 0.022)));
+	float badge = (1.0 - edge(star(vec2(p.x, p.y - 2.47), 0.072, 0.45))) * smoothstep(0.35, 0.6, n.z);
+	torso = mix(torso, emblem, badge * above_hem);
+	torso = mix(torso, trim, below_neck * (1.0 - edge(neck_line - 0.024 - p.y)));
+	torso = mix(skin, torso, below_neck);
+
+	// Braço: manga curta cortada na perpendicular do braço, com punho.
+	float along = dot(vec3(ax, p.y, p.z) - SHOULDER, normalize(ELBOW - SHOULDER));
+	float sleeve = 1.0 - edge(along - 0.17);
+	vec3 arm = mix(skin, shirt, sleeve);
+	arm = mix(arm, trim, sleeve * edge(along - 0.143));
+
+	// Perna: bermuda com barra e tênis com sola.
+	float in_shorts = edge(p.y - SHORTS_HEM);
+	vec3 leg = mix(skin, shorts, in_shorts);
+	leg = mix(leg, shorts_trim, in_shorts * (1.0 - edge(p.y - SHORTS_HEM - 0.026)));
+	float shoe = max(1.0 - edge(p.y - 0.215), (1.0 - edge(p.y - 0.32)) * edge(p.z + 0.131));
+	leg = mix(leg, shoes, shoe);
+	leg = mix(leg, sole, shoe * (1.0 - edge(p.y - 0.045)));
+
+	// Cabeça: cabelo com franja ondulada (rosto e orelhas à mostra) e bochechas rosadas.
+	float hairline = 3.272 - 0.55 * p.x * p.x + 0.007 * cos(p.x * 115.0);
+	float hair_mask = edge(p.y - hairline);
+	hair_mask = max(hair_mask, edge(-n.z - 0.05) * edge(p.y - 3.08));
+	hair_mask = max(hair_mask, edge(ax - 0.075) * edge(p.y - 3.215) * edge(0.45 - n.z));
+	float cheek = (1.0 - smoothstep(0.012, 0.034, length(vec2(ax - 0.062, (p.y - 3.125) * 1.3)))) * smoothstep(0.1, 0.3, n.z);
+	vec3 head = mix(skin, blush, cheek * 0.55);
+	head = mix(head, hair, hair_mask);
+	// A base do pescoço já é gola da camiseta.
+	head = mix(torso, head, 1.0 - below_neck);
+
+	vec3 col = head * clamp(1.0 - part.r - part.g - part.b, 0.0, 1.0)
+		+ torso * part.r + arm * part.g + leg * part.b;
+
+	col = mix(col, mark_color, whole_body * 0.45);
 	float mark = COLOR.a;
-	ALBEDO = convert_srgb ? srgb_to_linear(COLOR.rgb) : COLOR.rgb;
+	ALBEDO = mix(col, mark_color, mark);
 	ROUGHNESS = 0.9;
-	EMISSION = mark_color * mark * mark_glow;
+	EMISSION = mark_color * max(mark, whole_body * 0.3) * mark_glow;
 }
-// Sombreamento de desenho animado: duas faixas suaves de luz e um brilho na borda,
-// em vez da pele realista (aparência de boneco de massinha).
+
+// Sombreamento de desenho animado: duas faixas suaves de luz e um brilho na borda.
 void light() {
 	float ndl = dot(NORMAL, LIGHT);
 	float bands = smoothstep(-0.1, 0.12, ndl) * 0.5 + smoothstep(0.42, 0.58, ndl) * 0.5;
@@ -346,8 +472,6 @@ void light() {
 	material.shader = shader
 	material.set_shader_parameter("mark_color", PAIN_COLOR)
 	material.set_shader_parameter("mark_glow", MARK_GLOW)
-	# No renderizador Compatibility (web/aparelhos antigos) a cor do vértice já chega convertida.
-	material.set_shader_parameter("convert_srgb", RenderingServer.get_current_rendering_method() != "gl_compatibility")
 	return material
 
 
@@ -359,7 +483,13 @@ shader_type spatial;
 render_mode cull_front, unshaded, shadows_disabled;
 uniform vec3 outline_color : source_color = vec3(0.29, 0.23, 0.36);
 uniform float width = 0.007;
-void vertex() { VERTEX += NORMAL * width; }
+void vertex() {
+	// Empurra o contorno um pouco para trás: ele aparece só na silhueta, sem riscar dobras
+	// do rosto (cantos dos olhos e da boca).
+	vec4 view = MODELVIEW_MATRIX * vec4(VERTEX + NORMAL * width, 1.0);
+	view.z -= 0.03;
+	POSITION = PROJECTION_MATRIX * view;
+}
 void fragment() { ALBEDO = outline_color; }
 """
 	var material := ShaderMaterial.new()
@@ -421,21 +551,20 @@ func sync(state: Dictionary) -> void:
 
 ## Classifica cada vértice da malha base uma única vez.
 func _label_vertices() -> void:
-	_vertex_regions.resize(_base_vertices.size())
-	_vertex_clothing.resize(_base_vertices.size())
-	_vertex_blush.resize(_base_vertices.size())
-	for i in _base_vertices.size():
+	var count := _base_vertices.size()
+	_vertex_regions.resize(count)
+	_vertex_uv.resize(count)
+	_vertex_uv2.resize(count)
+	_vertex_part.resize(count)
+	for i in count:
 		var p := _base_vertices[i]
 		var label := BodyRegions.classify(p, _base_normals[i])
 		_vertex_regions[i] = _region_index.get(label, -1)
-		_vertex_clothing[i] = BodyRegions.clothing(p, label, _base_normals[i])
-		# Bochechas rosadas: manchas suaves dos dois lados do nariz.
-		var blush := 0.0
-		if _base_normals[i].z > 0.2:
-			for cheek in BLUSH_CENTERS:
-				var d := Vector2(p.x - cheek.x, (p.y - cheek.y) * 1.3).length()
-				blush = maxf(blush, 1.0 - smoothstep(0.012, BLUSH_RADIUS, d))
-		_vertex_blush[i] = blush
+		_vertex_uv[i] = Vector2(p.x, p.y)
+		_vertex_uv2[i] = Vector2(p.z, 0)
+		var part := BodyRegions.body_part(label)
+		_vertex_part[i] = Color(float(part == BodyRegions.Part.TORSO), float(part == BodyRegions.Part.ARM),
+			float(part == BodyRegions.Part.LEG), 0)
 
 
 ## Lista de vizinhos de cada vértice (para suavizar as bordas do destaque).
@@ -525,7 +654,7 @@ func _apply_shape() -> void:
 		var triangle_mesh := TriangleMesh.new()
 		triangle_mesh.create_from_faces(faces)
 		_triangle_meshes[_gender] = triangle_mesh
-	_build_smile()
+	_build_face()
 	_refresh_colors()
 
 
@@ -565,24 +694,39 @@ func _add_button_eyes() -> void:
 			_eyes_instance.add_child(shine)
 
 
-## Sorriso: tubo fino que acompanha a superfície da boca, com os cantos para cima.
-func _build_smile() -> void:
+## Rosto desenhado: sorriso e sobrancelhas como traços finos que acompanham a superfície.
+func _build_face() -> void:
 	var triangles: TriangleMesh = _triangle_meshes.get(_gender)
 	if triangles == null:
 		return
+	var smile := _face_stroke(triangles, func(t: float) -> Vector2:
+		var x := lerpf(-0.043, 0.043, t)
+		return Vector2(x, 3.066 + 17.0 * x * x), 0.0048)
+	var brows := ArrayMesh.new()
+	for side in [-1.0, 1.0]:
+		var stroke := _face_stroke(triangles, func(t: float) -> Vector2:
+			# Arco suave, mais alto no meio: expressão alegre.
+			var x := lerpf(0.026, 0.070, t)
+			return Vector2(x * side, 3.247 - 9.0 * pow(x - 0.046, 2.0)), 0.0056)
+		if stroke:
+			brows.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, stroke.surface_get_arrays(0))
+	_smile_instance.mesh = smile
+	_smile_instance.visible = smile != null and not _loading
+	_brow_instance.mesh = brows
+	_brow_instance.visible = brows.get_surface_count() > 0 and not _loading
+
+
+## Tubo fino com pontas afinadas ao longo de uma curva (x, y) projetada na frente do rosto.
+func _face_stroke(triangles: TriangleMesh, curve: Callable, radius: float) -> ArrayMesh:
 	var path := PackedVector3Array()
 	var segments := 16
 	for k in segments + 1:
-		var x := lerpf(-0.043, 0.043, float(k) / segments)
-		var y := 3.066 + 17.0 * x * x
-		var hit := triangles.intersect_ray(Vector3(x, y, 0.6), Vector3.FORWARD)
-		if hit.is_empty():
-			continue
-		path.append(hit.position + Vector3(0, 0, 0.0025))
+		var point: Vector2 = curve.call(float(k) / segments)
+		var hit := triangles.intersect_ray(Vector3(point.x, point.y, 0.6), Vector3.FORWARD)
+		if not hit.is_empty():
+			path.append(hit.position + Vector3(0, 0, radius * 0.5))
 	if path.size() < 4:
-		_smile_instance.visible = false
-		return
-	var radius := 0.0048
+		return null
 	var sides := 6
 	var surface := SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -607,8 +751,7 @@ func _build_smile() -> void:
 			for v in [a, c, b, b, c, d]:
 				surface.add_vertex(v)
 	surface.generate_normals()
-	_smile_instance.mesh = surface.commit()
-	_smile_instance.visible = not _loading
+	return surface.commit()
 
 
 ## Pinta pele, regiões marcadas e a região sob o ponteiro nas cores dos vértices.
@@ -616,7 +759,6 @@ func _refresh_colors() -> void:
 	if not _shaped_vertices.has(_gender):
 		return
 	var hc := _mode == "hc"
-	var skin := CONTRAST_SKIN if hc else SKIN_COLOR
 	var mark := CONTRAST_COLOR if hc else PAIN_COLOR
 	var whole := _selected.has(Domain.WHOLE_BODY)
 	var region_tint := PackedFloat32Array()
@@ -630,13 +772,10 @@ func _refresh_colors() -> void:
 	_skin_material.set_shader_parameter("mark_color", mark)
 	_skin_material.set_shader_parameter("mark_glow", 0.25 if hc else MARK_GLOW)
 	_outline_material.set_shader_parameter("outline_color", Color.WHITE if hc else OUTLINE_COLOR)
-	var clothes: Array = CONTRAST_CLOTHES if hc else CLOTHES
-	var palette: Array[Color] = [skin, clothes[0], clothes[1], clothes[2], clothes[3]]
-	if whole:
-		for k in palette.size():
-			palette[k] = palette[k].lerp(mark, 0.45)
-	var blush_color := skin if hc else BLUSH_COLOR
-	var base_glow := 0.3 if whole else 0.0
+	var outfit: Dictionary = CONTRAST_OUTFIT if hc else OUTFIT
+	for key in outfit:
+		_skin_material.set_shader_parameter(key, outfit[key])
+	_skin_material.set_shader_parameter("whole_body", 1.0 if whole else 0.0)
 	var weights := PackedFloat32Array()
 	weights.resize(_vertex_regions.size())
 	for i in _vertex_regions.size():
@@ -644,21 +783,20 @@ func _refresh_colors() -> void:
 		if r >= 0:
 			weights[i] = region_tint[r]
 	weights = _smooth_weights(weights, 2)
+	# Cor do vértice: parte do corpo (RGB) e intensidade da marca (alfa); a roupa vem do shader.
 	var colors := PackedColorArray()
 	colors.resize(_vertex_regions.size())
 	for i in _vertex_regions.size():
-		var w := weights[i]
-		var base: Color = palette[_vertex_clothing[i]]
-		if _vertex_blush[i] > 0.0:
-			base = base.lerp(blush_color, _vertex_blush[i] * 0.55)
-		var color := base.lerp(mark, w)
-		color.a = maxf(w, base_glow)
+		var color := _vertex_part[i]
+		color.a = weights[i]
 		colors[i] = color
 
 	var arrays := _base_arrays.duplicate()
 	arrays[Mesh.ARRAY_VERTEX] = _shaped_vertices[_gender]
 	arrays[Mesh.ARRAY_NORMAL] = _shaped_normals[_gender]
 	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = _vertex_uv
+	arrays[Mesh.ARRAY_TEX_UV2] = _vertex_uv2
 	arrays[Mesh.ARRAY_TANGENT] = null
 	if _body_mesh == null:
 		_body_mesh = ArrayMesh.new()

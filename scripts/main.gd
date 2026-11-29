@@ -655,8 +655,10 @@ func _segmented(options: Array, small := false) -> PanelContainer:
 	var idle := UiKit.box(Color.TRANSPARENT, 999, Color.TRANSPARENT, 0, padding)
 	var on := UiKit.with_shadow(UiKit.box(pal.accent, 999, Color.TRANSPARENT, 0, padding), Color(0.086, 0.333, 0.239, 0.15), Vector2(0, 2), 4)
 	for option in options:
+		# Texto do botão escolhido: branco sobre o destaque nos temas claros (contraste legível).
+		var chosen_text: Color = pal.accent_dark if pal.dark else Color.WHITE
 		var button := _text_button(option.label, px, pal.muted, 760, idle, idle, on, 999, option.on_click,
-			option.get("key", ""), true, option.pressed, pal.accent_dark)
+			option.get("key", ""), true, option.pressed, chosen_text)
 		button.custom_minimum_size.y = 34 if small else 40
 		row.add_child(button)
 		if option.has("ref"):
@@ -1469,7 +1471,7 @@ func _build_figure_card() -> Control:
 	var viewer_height := 400.0 if _layout == 2 else 470.0
 	var available := _section_width() - 2 * _pad - 22
 	_body_viewer.custom_minimum_size = Vector2(minf(560, available), viewer_height)
-	_body_viewer.set_theme_colors(pal.card, pal.ink, pal.line, fs(0.78))
+	_body_viewer.set_theme_colors(pal.card, pal.ink, pal.line, fs(0.78), pal.accent, UiKit.mix(pal.page, 65, pal.card))
 	stage.add_child(_body_viewer)
 	card.add_child(_margin(stage, 8, 10, 0, 10))
 

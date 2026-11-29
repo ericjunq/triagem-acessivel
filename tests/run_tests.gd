@@ -255,18 +255,18 @@ func _test_body_regions() -> void:
 	eq(back_list[back_list.find("Costas (embaixo)") + 1], "Bumbum", "bumbum depois das costas")
 	check(BodyRegions.is_back_label("Ombro direito (atrás)") and not BodyRegions.is_back_label("Peito"), "rótulos de costas")
 
-	# Roupinha do boneco: camiseta no peito, bermuda no bumbum e nas coxas, tênis nos pés, rosto à mostra.
-	var C := BodyRegions.Clothing
-	eq(BodyRegions.clothing(Vector3(0, 2.5, 0), "Peito"), C.SHIRT, "camiseta no peito")
-	eq(BodyRegions.clothing(Vector3(0, 2.5, 0), "Costas (em cima)"), C.SHIRT, "camiseta nas costas")
-	eq(BodyRegions.clothing(Vector3(0, 1.9, 0), "Barriga"), C.SHORTS, "bermuda abaixo da barra da camiseta")
-	eq(BodyRegions.clothing(Vector3(0.1, 1.85, 0), "Bumbum"), C.SHORTS, "bermuda no bumbum")
-	eq(BodyRegions.clothing(Vector3(0.3, 1.5, 0), "Coxa esquerda (atrás)"), C.SHORTS, "bermuda na coxa")
-	eq(BodyRegions.clothing(Vector3(0.3, 1.2, 0), "Coxa esquerda"), C.SKIN, "pele acima do joelho")
-	eq(BodyRegions.clothing(Vector3(0.45, 0.1, 0), "Pé esquerdo"), C.SHOES, "tênis")
-	eq(BodyRegions.clothing(Vector3(0, 3.13, 0.1), "Cabeça", Vector3(0, 0, 1)), C.SKIN, "rosto à mostra")
-	eq(BodyRegions.clothing(Vector3(0, 3.36, 0), "Cabeça", Vector3(0, 1, 0)), C.HAIR, "cabelo no topo")
-	eq(BodyRegions.clothing(Vector3(0, 3.15, -0.25), "Cabeça (atrás)", Vector3(0, 0, -1)), C.HAIR, "cabelo atrás")
+	# Partes do corpo usadas pelo shader para desenhar roupa e cabelo.
+	var P := BodyRegions.Part
+	for label in BodyRegions.all_regions():
+		check(BodyRegions.body_part(label) in [P.HEAD, P.TORSO, P.ARM, P.LEG], "parte conhecida: " + label)
+	eq(BodyRegions.body_part("Cabeça (atrás)"), P.HEAD, "cabeça")
+	eq(BodyRegions.body_part("Pescoço"), P.HEAD, "pescoço junto da cabeça")
+	eq(BodyRegions.body_part("Costas (em cima)"), P.TORSO, "costas no tronco")
+	eq(BodyRegions.body_part("Bumbum"), P.TORSO, "bumbum no tronco")
+	eq(BodyRegions.body_part("Ombro direito"), P.ARM, "ombro no braço")
+	eq(BodyRegions.body_part("Mão esquerda (atrás)"), P.ARM, "mão no braço")
+	eq(BodyRegions.body_part("Joelho direito"), P.LEG, "joelho na perna")
+	eq(BodyRegions.body_part("Pé esquerdo (atrás)"), P.LEG, "pé na perna")
 
 
 func _test_speech() -> void:

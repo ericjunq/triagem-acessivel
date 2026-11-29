@@ -49,8 +49,10 @@ godot --headless --path . -s res://tests/run_tests.gd
 - **Cantinho dos sentidos:** painel sensorial para a criança brincar enquanto espera (pensado para
   5–10 minutos no total): estourar bolhas, teclado de cores (Dó a Dó), "Respire comigo" e pintura mágica.
   Sons gerados no próprio app (sem arquivos de áudio), com botão para desligar; botão **🎨 Brincar** no topo.
-- **Boneco amigável:** sombreamento de desenho animado com contorno, camiseta, bermuda e tênis pintados,
-  cabelo, olhos de botão com brilho, bochechas rosadas e sorriso.
+- **Boneco amigável:** sombreamento de desenho animado com contorno só na silhueta. A roupa é desenhada
+  pixel a pixel pelo shader (bordas nítidas): camiseta com gola, punhos, barra e estrelinha, bermuda com barra
+  e tênis com sola; cabelo com franja, olhos de botão com brilho, sobrancelhas, bochechas rosadas e sorriso.
+  Chão em "tapetinho" na cor do tema. Mesmo aspecto nos renderizadores Forward+, Mobile e Compatibility.
 - Visual **Criança** (padrão), **Normal** e **Alto contraste**, trocado pelo botão do topo; tema Auto/Claro/Escuro (Auto segue o sistema); **A+**.
 - **Voz** em pt-BR (`scripts/speech.gd`). Cada fala começa 0,6 s depois do evento; se outra chegar antes,
   só a mais recente é dita.
