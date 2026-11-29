@@ -228,6 +228,45 @@ static func classify(p: Vector3, normal: Vector3) -> String:
 			return back_label(label) if back else label
 
 
+## Roupinha pintada no boneco (deixa a figura mais amigável e sem aparência de corpo nu).
+enum Clothing { SKIN, SHIRT, SHORTS, SHOES, HAIR }
+
+const SHIRT_BOTTOM := 1.95    # barra da camiseta
+const SLEEVE_END := 2.60      # fim da manga curta
+const SHORTS_END := 1.36      # barra da bermuda (acima do joelho)
+
+
+## Peça de roupa de um vértice da malha base, a partir da sua região.
+static func clothing(p: Vector3, label: String, normal := Vector3.ZERO) -> Clothing:
+	if label.begins_with("Cabeça") and _is_hair(p, normal):
+		return Clothing.HAIR
+	var base := front_label_for(label)
+	if base == "":
+		base = label
+	if base == "Bumbum":
+		return Clothing.SHORTS
+	if base in ["Peito", "Barriga", "Costas (em cima)", "Costas (embaixo)"]:
+		return Clothing.SHIRT if p.y >= SHIRT_BOTTOM else Clothing.SHORTS
+	if base.begins_with("Ombro"):
+		return Clothing.SHIRT
+	if base.begins_with("Braço"):
+		return Clothing.SHIRT if p.y >= SLEEVE_END else Clothing.SKIN
+	if base.begins_with("Coxa"):
+		return Clothing.SHORTS if p.y >= SHORTS_END else Clothing.SKIN
+	if base.begins_with("Pé"):
+		return Clothing.SHOES
+	return Clothing.SKIN
+
+
+## Cabelo pintado: topo e parte de trás da cabeça, deixando rosto e orelhas à mostra.
+static func _is_hair(p: Vector3, normal: Vector3) -> bool:
+	if p.y >= 3.285 - 0.5 * p.x * p.x:
+		return true
+	if normal.z < -0.05 and p.y > 3.08:
+		return true
+	return absf(p.x) > 0.075 and p.y > 3.215 and normal.z < 0.45
+
+
 ## Mesmo que `classify`, para um ponto do modelo já ajustado à figura feminina/masculina.
 static func region_at(point: Vector3, normal: Vector3, gender: String = "female") -> String:
 	var factor := width_factor(point.y, gender)

@@ -1,5 +1,6 @@
 extends Control
-## Tela única e rolável da Triagem Acessível. Equivale a `src/App.tsx` + `src/index.css`.
+## Tela única e rolável da Triagem Acessível: as perguntas ficam uma embaixo da outra (sem trocar
+## de tela), seguidas do resumo e do "Cantinho dos sentidos" para a criança brincar enquanto espera.
 
 # Contatos do enfermeiro/equipe de saúde (mesmos do projeto original).
 const NURSE_EMAIL := "weltersongabriel.ti@gmail.com"
@@ -23,7 +24,10 @@ var _overlay: Control
 var _overlay_close: Button
 var _body_viewer: BodyViewer
 var _hero_art: HeroArt
-var _question_card: PanelContainer
+var _sensory: Array[Control] = []   # atividades do painel sensorial (reaproveitadas entre renderizações)
+var _burst: Sensory.Burst
+var _section_cards := {}            # pergunta/seção -> cartão (para rolar até ela)
+var _known_sections := {}           # seções já mostradas (as novas aparecem com animação)
 var _alert_dialog: AcceptDialog
 var _resize_timer: Timer
 
@@ -31,9 +35,7 @@ var _refs := {}
 var _focus_keys := {}
 var _speech: Speech
 var _region_picker_open := false
-var _rendered_step := -1
-var _rendered_progress := 0.0
-var _rendered_track := 0.0
+var _first_render := true
 var _slider_texture_cache := {}
 
 
@@ -72,11 +74,16 @@ func _ready() -> void:
 	_body_viewer.region_clicked.connect(_choose_region)
 	_body_viewer.zoom_changed.connect(func(zoom: float): dispatch({"type": "SET_FIGURE_ZOOM", "value": zoom}))
 	_hero_art = HeroArt.new()
+	_sensory = [Sensory.Bubbles.new(), Sensory.Xylophone.new(), Sensory.Breathing.new(), Sensory.MagicPaint.new()]
+	Sensory.setup_audio(self)
 
 	_urgent_bar = PanelContainer.new()
 	_urgent_bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE, Control.PRESET_MODE_MINSIZE)
 	_urgent_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	add_child(_urgent_bar)
+
+	_burst = Sensory.Burst.new()
+	add_child(_burst)
 
 	_overlay = Control.new()
 	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -101,6 +108,8 @@ func _ready() -> void:
 	_speech = Speech.new()
 	add_child(_speech)
 	_render()
+	get_tree().create_timer(0.8).timeout.connect(func():
+		_speak("Oi! Vamos responder umas perguntinhas. É só rolar a tela para baixo. " + Domain.question_for("dor")))
 
 
 ## O modelo 3D e a arte do topo são reaproveitados entre renderizações e podem estar
@@ -108,7 +117,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	DisplayServer.set_system_theme_change_callback(Callable())
 	_stop_speaking()
-	for node in [_body_viewer, _hero_art]:
+	for node in [_body_viewer, _hero_art] + _sensory:
 		if is_instance_valid(node) and not node.is_inside_tree():
 			node.free()
 
@@ -133,7 +142,7 @@ func _on_viewport_resized() -> void:
 	_resize_timer.start()
 
 
-## Botão/gesto "voltar" do Android: fecha a ajuda, volta um passo ou, no início, sai do app.
+## Botão/gesto "voltar" do Android: fecha a ajuda, volta ao topo da página ou, no topo, sai do app.
 ## (Requer `application/config/quit_on_go_back = false` no projeto.)
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
@@ -143,8 +152,8 @@ func _notification(what: int) -> void:
 func handle_back_request() -> void:
 	if state.help_open:
 		dispatch({"type": "CLOSE_HELP"})
-	elif state.step > 0 and not state.history.is_empty():
-		dispatch({"type": "BACK"})
+	elif _scroll.scroll_vertical > 0:
+		create_tween().tween_property(_scroll, "scroll_vertical", 0, 0.35)
 	else:
 		get_tree().quit()
 
@@ -198,8 +207,12 @@ func dispatch(action: Dictionary) -> void:
 	var previous := state
 	state = Domain.reduce(state, action)
 	var type: String = action.type
-	if type in LIGHT_ACTIONS and state.step == 3 and _refs.has("slider"):
+	if type in LIGHT_ACTIONS and _refs.has("slider"):
+		# Atualiza o mapa do corpo sem reconstruir a página (não interrompe o arraste).
 		_refresh_body_step()
+		if type == "TOGGLE_LOCAL" or type == "SET_WHOLE_BODY":
+			_refresh_summary()
+			_refresh_progress()
 	elif type == "SET_NAME":
 		_refresh_summary()
 	elif type == "OPEN_HELP" or type == "CLOSE_HELP":
@@ -221,9 +234,6 @@ func _run_effects(previous: Dictionary) -> void:
 		return
 	if previous.help_open:
 		_focus_later.call_deferred("urgent")
-	if previous.step != state.step:
-		_repeat_question()
-		_scroll_to_question()
 
 
 ## Dá foco depois que a tela terminar de ser (re)montada; o botão pode ter sido recriado.
@@ -244,32 +254,89 @@ func _stop_speaking() -> void:
 		_speech.stop()
 
 
-func _repeat_question() -> void:
-	var prefix: String = state.announcement + " " if state.announcement != "" else ""
-	var summary := " " + Domain.summary_spoken_text(state.answers) if state.step == 7 else ""
-	_speak(prefix + Domain.question_for_step(state.step) + summary)
+## Fala a primeira pergunta ainda sem resposta (ou o resumo, quando tudo foi respondido).
+func _speak_current() -> void:
+	var next := Domain.next_section(state.answers)
+	if next == "resumo":
+		_speak(Domain.question_for("resumo") + " " + Domain.summary_spoken_text(state.answers))
+	else:
+		_speak(Domain.question_for(next))
 
 
-func _scroll_to_question() -> void:
+## Rola a página com suavidade até o cartão de uma pergunta ou seção.
+func _scroll_to_section(id: String) -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
-	if not is_instance_valid(_question_card):
+	var card: Control = _section_cards.get(id)
+	if not is_instance_valid(card):
 		return
-	var card_top := _question_card.global_position.y - _page.global_position.y
-	var target := card_top - (_scroll.size.y - _question_card.size.y) / 2.0
+	var target := card.global_position.y - _page.global_position.y - 20.0
 	target = clampf(target, 0, maxf(0, _page.size.y - _scroll.size.y))
 	var tween := create_tween()
-	tween.tween_property(_scroll, "scroll_vertical", int(target), 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(_scroll, "scroll_vertical", int(target), 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+
+## Festinha de estrelas e "plim" onde a pessoa tocou (ou no botão com foco, pelo teclado).
+func _celebrate() -> void:
+	var at := get_viewport().get_mouse_position()
+	var focused := get_viewport().gui_get_focus_owner()
+	if focused and focused.get_global_rect().has_point(at) == false and Input.get_mouse_button_mask() == 0:
+		at = focused.get_global_rect().get_center()
+	_burst.burst(at, Sensory.colors_for(pal, state.mode == "hc"))
+	Sensory.play(659.25, "bell", -12.0)
+	Sensory.play(987.77, "bell", -16.0)
+
+
+## Depois de responder: confirma em voz alta, já fala a próxima pergunta e rola até ela.
+func _after_answer(section: String, confirmation: String, scroll := true) -> void:
+	_speak(Domain.spoken_after(state.answers, section, confirmation))
+	if scroll:
+		_scroll_to_section(Domain.next_section(state.answers, section))
+
+
+func _answer_pain(value: String) -> void:
+	_celebrate()
+	dispatch({"type": "ANSWER_PAIN", "value": value})
+	_after_answer("dor", "Você respondeu: %s." % ("sim, dói" if value == "Sim" else "não dói"))
+
+
+func _pick_intensity(level: int) -> void:
+	_celebrate()
+	dispatch({"type": "SET_INTENSITY", "value": level})
+	_after_answer("intensidade", Domain.pain_spoken(level))
+
+
+func _toggle_alert(label: String) -> void:
+	var was: bool = state.answers.alertas.has(label)
+	if not was:
+		_celebrate()
+	dispatch({"type": "TOGGLE_ALERT", "label": label})
+	_speak(label + (" desmarcado." if was else " marcado."))
+
+
+func _no_alerts() -> void:
+	var was: bool = state.answers.alertas == [Domain.NO_SIGNS]
+	if not was:
+		_celebrate()
+	dispatch({"type": "SET_NO_ALERTS"})
+	if was:
+		_speak(Domain.NO_SIGNS + " desmarcado.")
+	else:
+		_after_answer("alertas", "Nenhum sinal de alerta.")
 
 
 func _choose_region(label: String) -> void:
 	var marked: bool = state.answers.local.has(label)
+	if not marked:
+		_celebrate()
 	dispatch({"type": "TOGGLE_LOCAL", "label": label})
 	_speak(label + (" desmarcado." if marked else " marcado."))
 
 
-func _answer(key: String, value: String, next_step: int, spoken: String) -> void:
-	dispatch({"type": "ANSWER", "key": key, "value": value, "next_step": next_step, "spoken_label": spoken})
+func _new_triage() -> void:
+	dispatch({"type": "NEW_TRIAGE"})
+	create_tween().tween_property(_scroll, "scroll_vertical", 0, 0.5).set_trans(Tween.TRANS_SINE)
+	_speak("Vamos começar de novo. " + Domain.question_for("dor"))
 
 
 func _send_results(method: String) -> void:
@@ -656,7 +723,7 @@ func _render() -> void:
 	var focus_key: String = focused.get_meta("fkey", "") if focused else ""
 	var scroll_position := _scroll.scroll_vertical
 
-	for persistent in [_body_viewer, _hero_art]:
+	for persistent in [_body_viewer, _hero_art] + _sensory:
 		if persistent.get_parent():
 			persistent.get_parent().remove_child(persistent)
 	for child in _page.get_children():
@@ -664,6 +731,7 @@ func _render() -> void:
 		child.queue_free()
 	_refs.clear()
 	_focus_keys.clear()
+	_section_cards.clear()
 
 	_style_scrollbar()
 	for child in _header_bar.get_children():
@@ -678,6 +746,8 @@ func _render() -> void:
 	_header_bar.add_child(_build_header())
 	_page.add_child(_centered(_build_hero(), _content_width()))
 	_page.add_child(_centered(_build_triage_section(), _section_width()))
+	_page.add_child(_centered(_build_summary_section(), _section_width()))
+	_page.add_child(_centered(_build_sensory_section(), minf(_content_width(), 920)))
 	_page.add_child(_centered(_build_comfort_strip(), _section_width()))
 	_page.add_child(_centered(_build_footer(), _section_width()))
 	_page.add_child(_gap(112))
@@ -689,27 +759,20 @@ func _render() -> void:
 	_build_overlay()
 	_update_overlay()
 
-	if state.step == 3:
+	if _refs.has("slider"):
 		_body_viewer.sync(state)
+	_first_render = false
 
-	var step_changed: bool = _rendered_step != state.step
-	if step_changed and _rendered_step != -1:
-		_question_card.modulate.a = 0.0
-		create_tween().tween_property(_question_card, "modulate:a", 1.0, 0.36).set_ease(Tween.EASE_OUT)
-	_rendered_step = state.step
-
-	_restore_view.call_deferred(focus_key, scroll_position, step_changed)
+	_restore_view.call_deferred(focus_key, scroll_position)
 
 
-func _restore_view(focus_key: String, scroll_position: int, step_changed: bool) -> void:
-	if not step_changed:
-		_scroll.scroll_vertical = scroll_position
+func _restore_view(focus_key: String, scroll_position: int) -> void:
+	_scroll.scroll_vertical = scroll_position
 	if focus_key != "" and _focus_keys.has(focus_key) and is_instance_valid(_focus_keys[focus_key]):
 		var control: Control = _focus_keys[focus_key]
 		if control.is_visible_in_tree() and not state.help_open:
 			control.grab_focus()
-			if not step_changed:
-				_scroll.scroll_vertical = scroll_position
+			_scroll.scroll_vertical = scroll_position
 
 
 func _style_scrollbar() -> void:
@@ -775,10 +838,14 @@ func _build_header() -> Control:
 	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	toolbar.accessibility_name = "Preferências de acessibilidade"
 
-	if state.step > 0 and not state.history.is_empty():
-		var back := _toolbar_button("←  Voltar", func(): dispatch({"type": "BACK"}), "back")
-		UiKit.font_colors(back, pal.accent_dark if pal.dark == false else pal.accent)
-		toolbar.add_child(back)
+	var play := _toolbar_button("🎨 Brincar", func(): _scroll_to_section("sentidos"), "play")
+	UiKit.font_colors(play, pal.accent_dark if pal.dark == false else pal.accent)
+	play.accessibility_name = "Ir para o Cantinho dos sentidos"
+	toolbar.add_child(play)
+	var mode_text: String = {"kid": "🎈 Criança", "hc": "🔍 Alto contraste"}.get(state.mode, "🙂 Normal")
+	var mode_button := _toolbar_button(mode_text, func(): dispatch({"type": "CYCLE_MODE"}), "mode")
+	mode_button.accessibility_name = "Visual: %s. Trocar visual" % mode_text
+	toolbar.add_child(mode_button)
 	var display_theme: String = {"light": "☀️ Claro", "dark": "🌙 Escuro"}.get(state.theme, "🌓 Auto")
 	var theme_button := _toolbar_button(display_theme, func(): dispatch({"type": "TOGGLE_THEME"}), "theme")
 	theme_button.accessibility_name = "Tema: %s. Alternar tema" % display_theme
@@ -842,7 +909,7 @@ func _build_hero() -> Control:
 		dot.draw_circle(Vector2(8, 8), 8, Color(coral, 0.14), true, -1, true)
 		dot.draw_circle(Vector2(8, 8), 4, coral, true, -1, true))
 	eyebrow.add_child(dot)
-	eyebrow.add_child(_label("UM JEITO MAIS ACESSÍVEL DE SE CUIDAR", 0.68, pal.accent, 850, true, 1))
+	eyebrow.add_child(_label("UM JEITO DIVERTIDO DE CONTAR COMO VOCÊ ESTÁ", 0.68, pal.accent, 850, true, 1))
 	copy.add_child(_margin(eyebrow, 15 if _layout < 2 else 6))
 
 	var h1_px: int
@@ -861,12 +928,20 @@ func _build_hero() -> Control:
 	title.add_theme_font_size_override("normal_font_size", h1_px)
 	title.add_theme_color_override("default_color", pal.ink)
 	title.add_theme_constant_override("line_separation", -int(h1_px * 0.36))
-	title.text = "Seu bem-estar,\n[color=#%s]no seu tempo.[/color]" % pal.accent.to_html(false)
-	title.accessibility_name = "Seu bem-estar, no seu tempo."
+	title.text = "Oi! Vamos ver\n[color=#%s]como você está?[/color]" % pal.accent.to_html(false)
+	title.accessibility_name = "Oi! Vamos ver como você está?"
 	copy.add_child(_margin(title, 15 if _layout == 2 else 18, 0, 14, 0))
 
-	copy.add_child(_label("Conte como você está se sentindo e organize suas respostas para mostrar a um profissional de saúde.",
+	copy.add_child(_label("Role a tela para baixo e responda poucas perguntinhas. Depois tem um cantinho para brincar enquanto você espera.",
 		0.94 if _layout >= 1 else 1.06, pal.muted))
+	var start_style := UiKit.with_shadow(UiKit.box(pal.accent, 999, pal.line if state.mode == "hc" else Color.TRANSPARENT,
+		2.0 if state.mode == "hc" else 0.0, Vector4(10, 22, 10, 22)), UiKit.mix(pal.accent, 66, Color("1d1440")), Vector2(0, 4))
+	var start := _text_button("Começar  ⬇", fs(1.0), Color.BLACK if state.mode == "hc" else Color.WHITE, 820,
+		start_style, start_style, start_style, 999, func(): _scroll_to_section("dor"), "start")
+	start.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	start.custom_minimum_size.y = 50
+	start.accessibility_name = "Começar: ir para a primeira pergunta"
+	copy.add_child(_margin(start, 18))
 
 	var privacy := _hbox(8)
 	privacy.add_child(_symbol("✦", fs(0.96), pal.coral))
@@ -893,170 +968,140 @@ func _build_hero() -> Control:
 	return _margin(section, 19 if _layout == 1 else 22, 0, 26 if _layout == 1 else 34, 0)
 
 
-# --- Seção da triagem ------------------------------------------------------
+# --- Perguntas (uma embaixo da outra) ----------------------------------------
 
 func _build_triage_section() -> Control:
 	var section := _vbox(0)
-	section.accessibility_name = "Questionário de triagem"
+	section.accessibility_name = "Perguntas da triagem"
 
 	var intro := _hbox(18)
 	var intro_text := _vbox(4)
 	intro_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	intro_text.add_child(_label("UMA PERGUNTA DE CADA VEZ", 0.67, pal.muted, 850, true, 1))
-	intro_text.add_child(_label("Você escolhe o ritmo. Suas respostas aparecem no resumo.", 0.78 if _layout == 2 else 0.86, pal.muted))
+	intro_text.add_child(_label("POUCAS PERGUNTAS", 0.67, pal.muted, 850, true, 1))
+	intro_text.add_child(_label("Toque na resposta e role para baixo. Dá para trocar quando quiser.", 0.78 if _layout == 2 else 0.86, pal.muted))
 	intro.add_child(intro_text)
-	var ring := ProgressRing.new()
-	ring.custom_minimum_size = Vector2(42, 42) if _layout == 2 else Vector2(48, 48)
-	ring.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ring.track_color = pal.line
-	ring.value_color = pal.accent
-	var step: int = state.step
-	var progress := 1.0 if step == 8 else (float(step - 1) / 7.0 if step > 0 and step < 8 else 0.0)
-	var ring_text := "0%d" % step if step > 0 and step < 8 else ("✓" if step == 8 else "♡")
-	ring.setup(ring_text, UiKit.font(850), fs(0.74), _rendered_progress, progress)
-	ring.accessibility_name = "Passo %d de 7" % step if step > 0 and step < 8 else "Início da triagem"
-	_rendered_progress = progress
-	intro.add_child(ring)
+	var stars := _symbol("", fs(1.25), pal.sun if state.mode != "hc" else pal.accent, 700)
+	stars.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_refs.progress_label = stars
+	intro.add_child(stars)
 	section.add_child(_margin(intro, 0, 5, 12 if _layout == 2 else 16, 5))
 
-	section.add_child(_build_question_card())
+	var number := 0
+	var shown := {}
+	for id in Domain.visible_sections(state.answers):
+		number += 1
+		var card := _build_question_card(id, number)
+		section.add_child(_margin(card, 0, 0, 18, 0))
+		shown[id] = true
+		# Pergunta que acabou de aparecer: surge suavemente.
+		if not _first_render and not _known_sections.has(id):
+			card.modulate.a = 0.0
+			create_tween().tween_property(card, "modulate:a", 1.0, 0.45).set_ease(Tween.EASE_OUT)
+	_known_sections = shown
+	_refresh_progress()
 	return _margin(section, 7)
 
 
-func _build_question_card() -> PanelContainer:
-	var radius: float = pal.radius
-	var style := UiKit.with_shadow(
-		UiKit.box(pal.card, radius, UiKit.mix(pal.line, 75, Color(pal.line, 0)), 1, Vector4(1, 1, 1, 1)),
-		Color(0.114, 0.275, 0.208, 0.08), Vector2(0, 22), 30)
-	var body := _vbox(0)
-	_question_card = _panel(style, body)
-	_question_card.accessibility_name = Domain.question_for_step(state.step)
+## Estrelas de progresso: uma por pergunta, cheias as respondidas.
+func _refresh_progress() -> void:
+	var counts := Domain.progress(state.answers)
+	var label: Label = _refs.get("progress_label")
+	if is_instance_valid(label):
+		label.text = "★".repeat(counts[0]) + "☆".repeat(counts[1] - counts[0])
+		label.accessibility_name = "%d de %d perguntas respondidas" % counts
+	for id in Domain.SECTIONS:
+		var badge: Control = _refs.get("badge_" + id)
+		if is_instance_valid(badge):
+			badge.visible = Domain.is_answered(state.answers, id)
 
-	if not state.history.is_empty():
-		body.add_child(_build_journey())
-	var step: int = state.step
-	if step > 0 and step < 8:
-		body.add_child(_build_step_progress())
 
+func _card_style() -> StyleBox:
+	return UiKit.with_shadow(
+		UiKit.box(pal.card, pal.radius, UiKit.mix(pal.line, 75, Color(pal.line, 0)), 1, Vector4(1, 1, 1, 1)),
+		Color(0.114, 0.2, 0.3, 0.08), Vector2(0, 16), 24)
+
+
+## Cabeçalho de um cartão: ícone/número, sobretítulo, título e botão de ouvir.
+func _card_heading(icon_text: String, kicker: String, title: String, on_listen: Callable, listen_key: String,
+		badge_key := "", symbol := true) -> Control:
 	var heading := _hbox(11 if _layout == 2 else 15)
-	var icon_text := "✦" if step == 0 else ("♡" if step == 7 or step == 8 else "✳")
-	var icon_side := 40.0 if _layout == 2 else 46.0
-	var icon_radius := 19.0 if state.mode == "kid" else (13.0 if _layout == 2 else 16.0)
-	var icon := _tile(icon_text, icon_side, pal.accent_soft, icon_radius, pal.accent, 22, 700, true)
+	var icon_side := 44.0 if _layout == 2 else 50.0
+	var icon := _tile(icon_text, icon_side, pal.accent_soft, 19.0 if state.mode == "kid" else 15.0, pal.accent,
+		22 if symbol else 24, 850, symbol)
 	icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	heading.add_child(icon)
 	var titles := _vbox(5)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var kicker := "SEJA BEM-VINDO(A)" if step == 0 else ("RESUMO PRONTO" if step == 8 else "SUA TRIAGEM")
-	titles.add_child(_label(kicker, 0.62, pal.accent, 850, true, 1))
+	var kicker_row := _hbox(10)
+	kicker_row.add_child(_label(kicker, 0.62, pal.accent, 850, false, 1))
+	if badge_key != "":
+		var badge := _label("✓ respondida", 0.62, pal.accent_dark if not pal.dark else pal.accent, 850, false)
+		badge.add_theme_font_override("font", UiKit.symbol_font(700))
+		_refs[badge_key] = badge
+		kicker_row.add_child(badge)
+	titles.add_child(kicker_row)
 	var h2_px := 24 if _layout == 2 else int(clampf(_view_width * 0.032, 23.2, 32))
-	var h2 := _label_px(Domain.question_for_step(step), h2_px, pal.ink, 820, true, -int(h2_px * 0.03))
+	var h2 := _label_px(title, h2_px, pal.ink, 820, true, -int(h2_px * 0.03))
 	h2.add_theme_constant_override("line_spacing", -int(h2_px * 0.15))
-	h2.accessibility_live = AccessibilityServer.LIVE_POLITE
 	titles.add_child(h2)
 	heading.add_child(titles)
+	var listen := _round_button("🔊", on_listen, listen_key, "Ouvir")
+	listen.add_theme_font_size_override("font_size", fs(0.9))
+	listen.custom_minimum_size = Vector2(42, 42)
+	listen.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	heading.add_child(listen)
 	if _layout == 2:
-		body.add_child(_margin(heading, 23, 19, 19, 19))
-	else:
-		body.add_child(_margin(heading, 30, 34, 23, 34))
-
-	for control in _build_step_content():
-		body.add_child(control)
-
-	# Rodapé do cartão.
-	var footer_style := UiKit.box(UiKit.mix(pal.page, 45, pal.card), 0, pal.line, 0, Vector4(13 if _layout == 2 else 15, _pad, 13 if _layout == 2 else 15, _pad))
-	footer_style.border_width_top = 1
-	footer_style.border_color = pal.line
-	footer_style.corner_radius_bottom_left = int(radius) - 1
-	footer_style.corner_radius_bottom_right = int(radius) - 1
-	var footer_row := _hbox(12)
-	var listen := _text_button("◖)))  Ouvir de novo", fs(0.82), pal.accent, 780,
-		UiKit.box(Color.TRANSPARENT, 6, Color.TRANSPARENT, 0, Vector4(5, 0, 5, 0)),
-		UiKit.box(Color.TRANSPARENT, 6, Color.TRANSPARENT, 0, Vector4(5, 0, 5, 0)),
-		UiKit.box(Color.TRANSPARENT, 6, Color.TRANSPARENT, 0, Vector4(5, 0, 5, 0)), 6, _repeat_question, "listen")
-	listen.add_theme_font_override("font", UiKit.symbol_font(700))
-	listen.accessibility_name = "Ouvir de novo"
-	footer_row.add_child(listen)
-	footer_row.add_child(_spacer())
-	var private := _label("🔒 Sem envio de dados", 0.69, pal.muted, 400, false)
-	private.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	footer_row.add_child(private)
-	body.add_child(_panel(footer_style, footer_row))
-	return _question_card
+		return _margin(heading, 21, 19, 17, 19)
+	return _margin(heading, 26, 30, 20, 30)
 
 
-func _build_journey() -> Control:
-	var list := _vbox(0)
-	list.accessibility_name = "Etapas anteriores da triagem"
-	var history: Array = state.history
-	for index in history.size():
-		var visited: int = history[index]
-		var is_last := index == history.size() - 1
-		var row := _hbox(11)
-		row.custom_minimum_size.y = 46
-		var rail := Control.new()
-		rail.custom_minimum_size = Vector2(23, 23)
-		rail.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var line_color: Color = pal.line
-		var soft: Color = pal.accent_soft
-		var accent: Color = pal.accent
-		var check_px := fs(0.73)
-		rail.draw.connect(func():
-			if not is_last:
-				rail.draw_line(Vector2(11.5, 26), Vector2(11.5, rail.size.y + 12), line_color, 1.0)
-			rail.draw_circle(Vector2(11.5, 11.5), 11.5, soft, true, -1, true)
-			var font := UiKit.symbol_font(700)
-			var w := font.get_string_size("✓", HORIZONTAL_ALIGNMENT_LEFT, -1, check_px).x
-			rail.draw_string(font, Vector2(11.5 - w / 2.0, 11.5 + font.get_ascent(check_px) * 0.38), "✓",
-				HORIZONTAL_ALIGNMENT_LEFT, -1, check_px, accent))
-		row.add_child(rail)
-		var copy := _vbox(1)
-		copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		copy.add_child(_label("INÍCIO" if visited == 0 else "PASSO %d DE 7" % visited, 0.58, pal.muted, 850, true, 1))
-		copy.add_child(_label(Domain.question_for_step(visited), 0.79, pal.ink, 780))
-		copy.add_child(_label(Domain.completed_answer(state, visited), 0.75, pal.accent, 730))
-		row.add_child(copy)
-		list.add_child(_margin(row, 0, 0, 13, 0))
-	return _margin(list, 17 if _layout == 2 else 21, _pad, 0, _pad)
+func _build_question_card(id: String, number: int) -> PanelContainer:
+	var body := _vbox(0)
+	var card := _panel(_card_style(), body)
+	card.accessibility_name = Domain.question_for(id)
+	_section_cards[id] = card
+	var question := Domain.question_for(id)
+	body.add_child(_card_heading(str(number), "PERGUNTA %d" % number, question,
+		func(): _speak(question), "listen-" + id, "badge_" + id, false))
+
+	var answers: Dictionary = state.answers
+	match id:
+		"dor":
+			body.add_child(_choice_list([
+				_choice("🤕", "Sim, dói", func(): _answer_pain("Sim"), "dor-sim", answers.dor == "Sim", false, true),
+				_choice("😊", "Não dói", func(): _answer_pain("Não"), "dor-nao", answers.dor == "Não", false, true),
+			], true))
+		"local":
+			body.add_child(_build_body_step())
+			body.add_child(_next_link("⬇  Próxima pergunta", "local"))
+		"intensidade":
+			for control in _build_pain_scale():
+				body.add_child(control)
+		"alertas":
+			var choices: Array = []
+			for sign in Domain.warning_signs_for(answers):
+				var label: String = sign.label
+				choices.append(_choice(sign.icon, label, func(): _toggle_alert(label), "alert-" + label,
+					answers.alertas.has(label), true, _layout != 2))
+			choices.append(_choice("👍", Domain.NO_SIGNS, _no_alerts, "alert-none",
+				answers.alertas == [Domain.NO_SIGNS], true, _layout != 2))
+			body.add_child(_choice_list(choices, _layout != 2, 14))
+			body.add_child(_next_link("⬇  Ver meu resumo", "alertas"))
+	return card
 
 
-func _build_step_progress() -> Control:
-	var box := _vbox(9)
-	var copy := _hbox(0)
-	copy.add_child(_label("PASSO %d  DE  7" % state.step, 0.65, pal.muted, 850, false, 1))
-	copy.add_child(_spacer())
-	copy.add_child(_label("%d%%" % roundi(state.step / 7.0 * 100.0), 0.65, pal.muted, 850, false, 1))
-	box.add_child(copy)
-	var track := Control.new()
-	track.custom_minimum_size.y = 7
-	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var target: float = state.step / 7.0
-	var start := _rendered_track
-	_rendered_track = target
-	var line_color: Color = pal.line
-	var accent: Color = pal.accent
-	var shown := [start]
-	track.draw.connect(func():
-		var full := Rect2(Vector2.ZERO, track.size)
-		track.draw_style_box(UiKit.box(line_color, 99), full)
-		var width: float = track.size.x * shown[0]
-		if width > 1:
-			var fill := UiKit.box(accent, 99)
-			fill.bg_color = accent
-			track.draw_style_box(fill, Rect2(Vector2.ZERO, Vector2(width, track.size.y)))
-			var tail := UiKit.box(Color("7ebd8b"), 99)
-			var tail_width := minf(width, width * 0.5)
-			var gradient_points := PackedVector2Array([
-				Vector2(width - tail_width, 0), Vector2(width - 3.5, 0), Vector2(width - 3.5, track.size.y), Vector2(width - tail_width, track.size.y)])
-			track.draw_polygon(gradient_points, PackedColorArray([Color(Color("7ebd8b"), 0), Color("7ebd8b"), Color("7ebd8b"), Color(Color("7ebd8b"), 0)]))
-			track.draw_style_box(tail, Rect2(Vector2(width - 7, 0), Vector2(7, track.size.y))))
-	if not is_equal_approx(start, target):
-		var tween := track.create_tween()
-		tween.tween_method(func(v: float): shown[0] = v; track.queue_redraw(), start, target, 0.45).set_ease(Tween.EASE_OUT)
-	else:
-		shown[0] = target
-	box.add_child(track)
-	return _margin(box, 17 if _layout == 2 else 20, _pad, 0, _pad)
+## Link "role para a próxima" no fim das perguntas de marcar várias opções.
+func _next_link(text: String, section: String) -> Control:
+	var idle := UiKit.box(Color.TRANSPARENT, 999, Color.TRANSPARENT, 0, Vector4(8, 14, 8, 14))
+	var hover := UiKit.box(pal.accent_soft, 999, Color.TRANSPARENT, 0, Vector4(8, 14, 8, 14))
+	var button := _text_button(text, fs(0.86), pal.accent_dark if not pal.dark else pal.accent, 800, idle, hover, hover, 999,
+		func(): _after_answer(section, ""), "next-" + section)
+	button.add_theme_font_override("font", UiKit.symbol_font(700))
+	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var row := _hbox()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_child(button)
+	return _margin(row, 0, _pad, 18 if _layout == 2 else 22, _pad)
 
 
 func _choice_list(children: Array, two_columns := false, bottom := -1.0) -> Control:
@@ -1076,104 +1121,10 @@ func _choice_list(children: Array, two_columns := false, bottom := -1.0) -> Cont
 	return _margin(container, 0, _pad, pad_bottom, _pad)
 
 
-# --- Conteúdo de cada passo ------------------------------------------------
-
-func _build_step_content() -> Array:
-	match state.step:
-		0:
-			return [_choice_list([
-				_choice("🙂", "Normal", func(): dispatch({"type": "SELECT_MODE", "mode": "std"}), "mode-std"),
-				_choice("🎈", "Criança", func(): dispatch({"type": "SELECT_MODE", "mode": "kid"}), "mode-kid"),
-				_choice("🔍", "Letra grande e alto contraste", func(): dispatch({"type": "SELECT_MODE", "mode": "hc"}), "mode-hc"),
-			])]
-		1:
-			return [
-				_choice_list([
-					_choice("😊", "Sim, estou bem", func(): _answer("bem", "Estou bem", 2, "Sim, estou bem"), "bem-sim"),
-					_choice("😟", "Não estou bem", func(): _answer("bem", "Não estou bem", 2, "Não estou bem"), "bem-nao"),
-				], false, 17 if _layout < 2 else 16),
-				_margin(_label("Responda no seu tempo. Você pode mudar de ideia antes de mostrar o resumo.", 0.83, pal.muted),
-					0, _pad, 27 if _layout < 2 else 20, _pad),
-			]
-		2:
-			var items: Array = []
-			if state.answers.bem == "Estou bem":
-				items.append(_margin(_well_nudge(), 0, _pad, 14 if _layout == 2 else 16, _pad))
-			items.append(_choice_list([
-				_choice("✅", "Sim", func(): _answer("dor", "Sim", 3, "Sim"), "dor-sim", false, false, true),
-				_choice("❌", "Não", func(): _answer("dor", "Não", 6, "Não"), "dor-nao", false, false, true),
-			], true))
-			return items
-		3:
-			return [_build_body_step()]
-		4:
-			return _build_pain_scale()
-		5:
-			var options := [["🕐", "Hoje"], ["📅", "Há alguns dias"], ["🗓️", "Há semanas ou mais"], ["⌛", "Há muito tempo"], ["🤷", "Não sei"]]
-			var choices: Array = []
-			for option in options:
-				var value: String = option[1]
-				choices.append(_choice(option[0], value, func(): _answer("quando", value, 6, value), "quando-" + value))
-			return [_choice_list(choices)]
-		6:
-			var choices: Array = []
-			for sign in Domain.warning_signs_for(state.answers):
-				var label: String = sign.label
-				var marked: bool = state.answers.alertas.has(label)
-				choices.append(_choice(sign.icon, label, func():
-					var was: bool = state.answers.alertas.has(label)
-					dispatch({"type": "TOGGLE_ALERT", "label": label})
-					_speak(label + (" desmarcado." if was else " marcado.")), "alert-" + label, marked, true))
-			var continue_text := "Continuar" if not state.answers.alertas.is_empty() else "Nenhum desses — continuar"
-			choices.append(_primary(continue_text, func(): dispatch({"type": "CONTINUE_ALERTS"}), "alerts-continue"))
-			return [_choice_list(choices)]
-		7:
-			var holder := _vbox(0)
-			_refs.summary_holder = holder
-			holder.add_child(_summary_card())
-			return [
-				holder,
-				_name_input(),
-				_choice_list([
-					_primary("Está certo — mostrar ao profissional", func(): dispatch({"type": "SHOW_FINAL"}), "show-final"),
-					_choice("↩️", "Corrigir", func(): dispatch({"type": "CORRECT"}), "correct"),
-				]),
-			]
-		8:
-			var done := _hbox(12)
-			done.add_child(_label_px("💚", 25, pal.ink, 400, false))
-			var done_text := _label("Suas respostas estão prontas para serem mostradas ao profissional de saúde.", 0.88,
-				pal.accent_dark if not pal.dark else pal.accent, 700)
-			done_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-			done.add_child(done_text)
-			var done_panel := _panel(UiKit.box(pal.accent_soft, 14, Color.TRANSPARENT, 0, Vector4(13, 17, 13, 17)), done)
-			done_panel.accessibility_live = AccessibilityServer.LIVE_POLITE
-			return [
-				_summary_card(),
-				_margin(done_panel, 0, _pad, 16 if _layout == 2 else 18, _pad),
-				_send_options(),
-				_choice_list([_choice("🔄", "Nova triagem", func(): dispatch({"type": "NEW_TRIAGE"}), "new-triage")]),
-			]
-	return []
-
-
-func _well_nudge() -> Control:
-	var hc: bool = state.mode == "hc"
-	var row := _hbox(12)
-	row.add_child(_label_px("🌞", 26, pal.ink, 400, false))
-	var text := _label("😊 Você informou que está bem.", 1.0, Color.WHITE if hc else Color("215e3b"), 780)
-	text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	row.add_child(text)
-	var style := UiKit.box(Color.BLACK if hc else Color("e8f8eb"), 16, Color("ffe600") if hc else Color("a7d8b7"), 2 if hc else 1, Vector4(14, 17, 14, 17))
-	var panel := _panel(style, row)
-	panel.accessibility_live = AccessibilityServer.LIVE_POLITE
-	return panel
-
-
 func _build_pain_scale() -> Array:
 	var grid := GridContainer.new()
 	grid.columns = 5
-	var gap := 7 if _layout == 2 else 9
+	var gap := 6 if _layout == 2 else 9
 	grid.add_theme_constant_override("h_separation", gap)
 	grid.add_theme_constant_override("v_separation", gap)
 	grid.accessibility_name = "Escala de dor de um a cinco"
@@ -1183,27 +1134,30 @@ func _build_pain_scale() -> Array:
 		var selected: bool = state.answers.intensidade == level
 		var box := _vbox(2)
 		box.alignment = BoxContainer.ALIGNMENT_CENTER
-		var face := _label_px(Domain.PAIN_FACES[index], 22 if _layout == 2 else 24, pal.ink, 400, false)
+		var face := _label_px(Domain.PAIN_FACES[index], 28 if _layout == 2 else 34, pal.ink, 400, false)
 		face.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(face)
-		var number := _label(str(level), 0.84, pal.ink, 800, false)
+		var number := _label(str(level), 0.9, pal.ink, 850, false)
 		number.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(number)
-		var content := _margin(box, 9, 5, 9, 5)
-		content.custom_minimum_size.y = 67 if _layout == 2 else 76
-		var normal := UiKit.box(pal.card, 14, bottom_color, 1)
-		normal.border_width_bottom = 5
-		var chosen := UiKit.box(pal.accent_soft, 14, bottom_color, 1)
-		chosen.border_width_bottom = 5
+		var word := _label(Domain.PAIN_WORDS[index], 0.62 if _layout == 2 else 0.7, pal.muted, 700)
+		word.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(word)
+		var content := _margin(box, 10, 3, 10, 3)
+		content.custom_minimum_size.y = 104 if _layout == 2 else 118
+		var normal := UiKit.box(pal.card, 16, bottom_color, 1)
+		normal.border_width_bottom = 6
+		var chosen := UiKit.box(pal.accent_soft, 16, bottom_color, 1)
+		chosen.border_width_bottom = 6
 		normal = UiKit.with_shadow(normal, pal.key_shadow, Vector2(0, 3))
 		chosen = UiKit.with_shadow(chosen, pal.key_shadow, Vector2(0, 3))
-		var hint := ", pouca dor" if level == 1 else (", muita dor" if level == 5 else "")
-		var button := _rich_button(content, chosen if selected else normal, chosen if selected else normal, chosen, 14,
-			func(): dispatch({"type": "SET_INTENSITY", "value": level}), "%d de 5%s" % [level, hint], true, selected, "pain-%d" % level)
+		var hint := Domain.PAIN_WORDS[index].to_lower()
+		var button := _rich_button(content, chosen if selected else normal, chosen if selected else normal, chosen, 16,
+			func(): _pick_intensity(level), "%d de 5, %s" % [level, hint], true, selected, "pain-%d" % level)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		# Bordas laterais/superior na cor da linha (ou do destaque), como no CSS.
+		# Bordas laterais/superior na cor da linha (ou do destaque).
 		var side_color: Color = pal.accent if selected else pal.line
-		var side_width := 2.0 if selected else 1.0
+		var side_width := 3.0 if selected else 1.0
 		button.draw.connect(func():
 			var outline := StyleBoxFlat.new()
 			outline.draw_center = false
@@ -1211,19 +1165,14 @@ func _build_pain_scale() -> Array:
 			outline.border_width_top = int(side_width)
 			outline.border_width_left = int(side_width)
 			outline.border_width_right = int(side_width)
-			outline.set_corner_radius_all(14)
+			outline.set_corner_radius_all(16)
 			outline.corner_detail = 10
 			outline.anti_aliasing = true
-			button.draw_style_box(outline, Rect2(Vector2.ZERO, button.size - Vector2(0, 4))))
+			button.draw_style_box(outline, Rect2(Vector2.ZERO, button.size - Vector2(0, 5))))
 		grid.add_child(button)
 
-	var legend := _hbox(0)
-	legend.add_child(_label("1 = pouca dor", 0.69 if _layout == 2 else 0.74, pal.muted, 400, false))
-	legend.add_child(_spacer())
-	legend.add_child(_label("5 = muita dor", 0.69 if _layout == 2 else 0.74, pal.muted, 400, false))
 	return [
-		_margin(grid, 0, _pad, 0, _pad),
-		_margin(legend, 10 if _layout == 2 else 11, _pad, 22 if _layout == 2 else 28, _pad),
+		_margin(grid, 0, _pad, 22 if _layout == 2 else 28, _pad),
 	]
 
 
@@ -1246,28 +1195,28 @@ static func _hsl(hue: float, saturation: float, lightness: float) -> Color:
 
 func _summary_card() -> Control:
 	var answers: Dictionary = state.answers
-	var has_alerts: bool = not answers.alertas.is_empty()
-	var hc: bool = state.mode == "hc"
+	var has_alerts := Domain.has_alerts(answers)
 	var content := _vbox(0)
 
-	if answers.bem == "Estou bem":
-		var well := _hbox(14)
-		well.add_child(_label_px("😊", 28, pal.ink, 400, false))
-		var copy := _vbox(2)
-		copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var text_color := Color.WHITE if hc else Color("215e3b")
-		copy.add_child(_label("Que bom saber que você está bem.", 1.0, text_color, 800))
-		copy.add_child(_label("Você informou: Estou bem", 0.84, text_color))
-		well.add_child(copy)
-		var style := UiKit.box(Color.BLACK if hc else Color("e6f6ea"), 18, Color("ffe600") if hc else Color.TRANSPARENT, 2 if hc else 0, Vector4(16, 16, 16, 16))
-		var panel := _panel(style, well)
-		panel.accessibility_live = AccessibilityServer.LIVE_POLITE
-		content.add_child(panel)
+	# Situação: pronto ou quantas perguntas faltam.
+	var counts := Domain.progress(answers)
+	var missing: int = counts[1] - counts[0]
+	var status := _hbox(12)
+	status.add_child(_label_px("💚" if missing == 0 else "👆", 24, pal.ink, 400, false))
+	var status_text := "Tudo pronto! Mostre esta tela ao profissional de saúde." if missing == 0 else \
+		("Falta 1 pergunta. Você pode responder ou mostrar assim mesmo." if missing == 1 else \
+		"Faltam %d perguntas. Você pode responder ou mostrar assim mesmo." % missing)
+	var status_label := _label(status_text, 0.86, pal.accent_dark if not pal.dark else pal.accent, 750)
+	status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	status.add_child(status_label)
+	var status_panel := _panel(UiKit.box(pal.accent_soft, 14, Color.TRANSPARENT, 0, Vector4(12, 15, 12, 15)), status)
+	status_panel.accessibility_live = AccessibilityServer.LIVE_POLITE
+	content.add_child(_margin(status_panel, 0, 0, 14, 0))
 
 	if has_alerts:
 		var warning := _hbox(10)
 		warning.add_child(_label_px("⚠️", fs(0.88), pal.alert, 400, false))
-		warning.add_child(_label("Sinais de alerta selecionados. Mostre este resumo ao profissional de saúde.", 0.88, pal.alert, 750))
+		warning.add_child(_label("Sinais de alerta marcados. Mostre este resumo ao profissional de saúde.", 0.88, pal.alert, 750))
 		var style := UiKit.box(UiKit.mix(pal.alert, 9, pal.card), 14, UiKit.mix(pal.alert, 60, pal.line), 1, Vector4(13, 15, 13, 15))
 		var panel := _panel(style, warning)
 		panel.accessibility_live = AccessibilityServer.LIVE_ASSERTIVE
@@ -1280,7 +1229,7 @@ func _summary_card() -> Control:
 		term.size_flags_stretch_ratio = 0.75 if _layout == 2 else 0.8
 		term.custom_minimum_size.x = 105 if _layout == 2 else 130
 		row.add_child(term)
-		var is_alert_row: bool = has_alerts and index == rows.size() - 1
+		var is_alert_row: bool = has_alerts and rows[index][0] == "Sinais de alerta"
 		var value := _label(rows[index][1], 0.83 if _layout == 2 else 0.9, pal.alert if is_alert_row else pal.ink, 790)
 		value.size_flags_stretch_ratio = 1.3 if _layout == 2 else 1.4
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1296,6 +1245,92 @@ func _summary_card() -> Control:
 	var card := _panel(card_style, content)
 	card.accessibility_name = "Resumo das respostas"
 	return _margin(card, 0, _pad, 17 if _layout == 2 else 20, _pad)
+
+
+# --- Resumo (sempre no fim das perguntas) ------------------------------------
+
+func _build_summary_section() -> Control:
+	var body := _vbox(0)
+	var card := _panel(_card_style(), body)
+	card.accessibility_name = "Seu resumo"
+	_section_cards["resumo"] = card
+	body.add_child(_card_heading("♡", "SEU RESUMO", "Mostre ao profissional de saúde",
+		func(): _speak(Domain.summary_spoken_text(state.answers)), "listen-summary"))
+	var holder := _vbox(0)
+	_refs.summary_holder = holder
+	holder.add_child(_summary_card())
+	body.add_child(holder)
+	body.add_child(_name_input())
+	body.add_child(_send_options())
+	body.add_child(_choice_list([_choice("🔄", "Começar de novo", _new_triage, "new-triage")]))
+	return _margin(card, 6, 0, 18, 0)
+
+
+# --- Cantinho dos sentidos (painel sensorial) -------------------------------
+
+const SENSORY_ACTIVITIES := [
+	["🫧", "Bolhas", "Toque nas bolhas para estourar. Toque no espaço vazio para fazer uma nova."],
+	["🎹", "Teclado de cores", "Toque ou arraste o dedo pelas barras para tocar uma música."],
+	["🌬️", "Respire comigo", "Toque no círculo e respire junto: enche quando ele cresce, solta quando ele diminui."],
+	["✨", "Pintura mágica", "Arraste o dedo para pintar com todas as cores. A tinta some sozinha."],
+]
+
+
+func _build_sensory_section() -> Control:
+	var hc: bool = state.mode == "hc"
+	var narrow := _layout == 2
+	var body := _vbox(0)
+	var style := UiKit.with_shadow(UiKit.box(UiKit.mix(pal.accent_soft, 70, pal.card), pal.radius,
+		UiKit.mix(pal.accent, 30, pal.line), 1.5, Vector4(1, 1, 1, 1)), Color(0.114, 0.2, 0.3, 0.08), Vector2(0, 16), 24)
+	var card := _panel(style, body)
+	card.accessibility_name = "Cantinho dos sentidos"
+	_section_cards["sentidos"] = card
+	body.add_child(_card_heading("🎨", "ENQUANTO VOCÊ ESPERA", "Cantinho dos sentidos",
+		func(): _speak("Cantinho dos sentidos. Brinque um pouquinho enquanto espera. Estoure bolhas, toque música, respire comigo ou pinte com o dedo."),
+		"listen-sensory", "", false))
+
+	var intro := _hbox(12)
+	var text := _label("Brinque um pouquinho enquanto espera o atendimento. Toque, arraste e escute!", 0.86, pal.muted)
+	text.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	intro.add_child(text)
+	var sound := _small_control("🔔 Som ligado" if Sensory.sound_on else "🔕 Som desligado", func(): pass, "sound")
+	sound.toggle_mode = true
+	sound.set_pressed_no_signal(Sensory.sound_on)
+	sound.accessibility_name = "Sons do cantinho"
+	sound.pressed.connect(func():
+		Sensory.sound_on = not Sensory.sound_on
+		sound.text = "🔔 Som ligado" if Sensory.sound_on else "🔕 Som desligado")
+	sound.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	intro.add_child(sound)
+	body.add_child(_margin(intro, 0, _pad, 16, _pad))
+
+	var grid := GridContainer.new()
+	grid.columns = 1 if narrow or _layout == 1 else 2
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 14)
+	for index in _sensory.size():
+		var info: Array = SENSORY_ACTIVITIES[index]
+		var widget: Sensory.Activity = _sensory[index]
+		widget.configure(pal, hc, fs(0.78))
+		widget.custom_minimum_size.y = 220 if narrow else 250
+		widget.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var box := _vbox(6)
+		var title := _hbox(9)
+		title.add_child(_label_px(info[0], fs(1.25), pal.ink, 400, false))
+		var name := _label(info[1], 1.0, pal.ink, 850, false)
+		name.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		title.add_child(name)
+		box.add_child(title)
+		box.add_child(_label(info[2], 0.74, pal.muted))
+		var stage := _panel(UiKit.box(pal.card if not hc else Color.BLACK, 16, pal.line, 1.5 if not hc else 2.0, Vector4(0, 0, 0, 0)), widget)
+		stage.clip_contents = true
+		box.add_child(_margin(stage, 4))
+		var tile := _panel(UiKit.box(UiKit.mix(pal.page, 40, pal.card), 20, pal.line, 1, Vector4(14, 14, 14, 14)), box)
+		tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tile.accessibility_name = info[1]
+		grid.add_child(tile)
+	body.add_child(_margin(grid, 0, 18 if narrow else 24, 24, 18 if narrow else 24))
+	return _margin(card, 10, 0, 6, 0)
 
 
 func _refresh_summary() -> void:
@@ -1380,7 +1415,7 @@ func _send_options() -> Control:
 	return _margin(panel, 0, _pad, 17 if one_column else 20, _pad)
 
 
-# --- Mapa do corpo (passo 3) -----------------------------------------------
+# --- Mapa do corpo -----------------------------------------------------------
 
 func _build_body_step() -> Control:
 	var step := _vbox(0)
@@ -1406,14 +1441,8 @@ func _build_body_step() -> Control:
 	selected_panel.custom_minimum_size.y = 44
 	step.add_child(_margin(selected_panel, 13, 0, 13, 0))
 
-	var list := _vbox(10 if _layout == 2 else 11)
-	var continue_button := _primary("Continuar", func(): dispatch({"type": "CONTINUE_LOCAL"}), "local-continue", state.answers.local.is_empty())
-	_refs.continue_button = continue_button
-	list.add_child(continue_button)
-	step.add_child(list)
-
 	_refresh_body_step()
-	return _margin(step, 0, _pad, 22 if _layout == 2 else 28, _pad)
+	return _margin(step, 0, _pad, 8, _pad)
 
 
 func _build_figure_card() -> Control:
@@ -1544,7 +1573,7 @@ func _build_figure_card() -> Control:
 	return panel
 
 
-## Atualiza o passo 3 sem reconstruir a tela (para não interromper o arraste do controle de rotação).
+## Atualiza o mapa do corpo sem reconstruir a tela (para não interromper o arraste do controle de rotação).
 func _refresh_body_step() -> void:
 	if not _refs.has("slider"):
 		return
@@ -1565,7 +1594,6 @@ func _refresh_body_step() -> void:
 	var local: Array = state.answers.local
 	(_refs.selected_label as Label).text = " · ".join(local) if not local.is_empty() else "Nada marcado ainda"
 	_set_choice_selected(_refs.whole_body, local.has(Domain.WHOLE_BODY))
-	_set_disabled(_refs.continue_button, local.is_empty())
 
 	var summary: Button = _refs.region_summary
 	summary.text = ("▾  " if _region_picker_open else "▸  ") + "Selecionar região pela lista"
@@ -1640,7 +1668,7 @@ func _build_footer() -> Control:
 	link.add_theme_font_size_override("font_size", fs(0.68 if narrow else 0.72))
 	UiKit.font_colors(link, pal.accent)
 	link.add_theme_stylebox_override("focus", _focus_ring(4))
-	link.pressed.connect(_repeat_question)
+	link.pressed.connect(_speak_current)
 	_register_focus(link, "footer-listen")
 	link.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 

@@ -13,8 +13,16 @@ signal zoom_changed(zoom: float)
 
 const MODEL_PATH := "res://models/makehuman-body.obj"
 const EYES_PATH := "res://models/makehuman-eyes.obj"
-const SKIN_COLOR := Color("c98e72")
+const SKIN_COLOR := Color("eaa98a")      # tom de "boneco": claro, quente e suave
 const CONTRAST_SKIN := Color("8a8a8a")   # cinza: contrasta com o fundo preto e com as marcas amarelas
+## Roupinha (camiseta, bermuda, tênis) e cabelo, na ordem de BodyRegions.Clothing a partir de SHIRT.
+const CLOTHES := [Color("ffd25e"), Color("5b8def"), Color("f7f7fb"), Color("6b4429")]
+const CONTRAST_CLOTHES := [Color("b0b0b0"), Color("666666"), Color("d6d6d6"), Color("5a5a5a")]
+const BLUSH_COLOR := Color("f08a8a")
+const BLUSH_CENTERS: Array[Vector2] = [Vector2(0.062, 3.125), Vector2(-0.062, 3.125)]
+const BLUSH_RADIUS := 0.034
+const OUTLINE_COLOR := Color("4a3a5c")   # contorno de desenho animado
+const SMILE_COLOR := Color("9c3d50")
 ## Vermelho forte para as regiões marcadas (bem visível sobre qualquer tom de pele e iluminação).
 const PAIN_COLOR := Color("d42a2a")
 const MARK_GLOW := 0.36     # brilho próprio das regiões marcadas (não somem na sombra)
@@ -61,6 +69,11 @@ var _base_normals: PackedVector3Array
 var _base_arrays: Array
 var _indices: PackedInt32Array
 var _vertex_regions: PackedInt32Array      # índice em _region_names para cada vértice
+var _vertex_clothing: PackedByteArray      # BodyRegions.Clothing de cada vértice
+var _vertex_blush: PackedFloat32Array      # 0..1, bochechas rosadas
+var _outline_material: ShaderMaterial
+var _smile_instance: MeshInstance3D
+var _smile_material: StandardMaterial3D
 var _region_names: Array[String] = []
 var _region_index := {}                    # nome -> índice
 var _neighbor_offsets: PackedInt32Array    # vizinhos de cada vértice (formato CSR)
@@ -150,8 +163,8 @@ func _build_scene() -> void:
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_CLEAR_COLOR
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("b9b4ad")
-	environment.ambient_light_energy = 0.42
+	environment.ambient_light_color = Color("d8cfe0")
+	environment.ambient_light_energy = 0.4
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
 	environment.tonemap_exposure = 1.0
 	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
@@ -208,8 +221,10 @@ func _build_scene() -> void:
 	_body = Node3D.new()
 	_rotation_root.add_child(_body)
 
-	# Pele fosca; a cor (e o destaque) vem das cores dos vértices.
+	# Pele com sombreamento de desenho; a cor (roupa, bochechas e destaque) vem das cores dos vértices.
 	_skin_material = _skin_shader_material()
+	_outline_material = _outline_shader_material()
+	_skin_material.next_pass = _outline_material
 
 	_body_mesh_instance = MeshInstance3D.new()
 	_body_mesh_instance.material_override = _skin_material
@@ -218,9 +233,27 @@ func _build_scene() -> void:
 
 	_eyes_instance = MeshInstance3D.new()
 	_eyes_instance.mesh = load(EYES_PATH)
-	_eyes_instance.material_override = _eye_material()
+	# Os olhos realistas ficam da cor da pele (só "pálpebras"); quem aparece são os olhos de botão.
+	var eyelids := StandardMaterial3D.new()
+	eyelids.albedo_color = SKIN_COLOR.darkened(0.08)
+	eyelids.roughness = 0.9
+	_eyes_instance.material_override = eyelids
 	_eyes_instance.visible = false
 	_body.add_child(_eyes_instance)
+
+	# Olhos de botão (pretos, com brilho) na frente dos olhos do modelo.
+	_add_button_eyes()
+
+	# Sorriso: um traço curvo sobre a boca, montado depois que a figura carrega.
+	_smile_material = StandardMaterial3D.new()
+	_smile_material.albedo_color = SMILE_COLOR
+	_smile_material.roughness = 0.6
+	_smile_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_smile_instance = MeshInstance3D.new()
+	_smile_instance.material_override = _smile_material
+	_smile_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_smile_instance.visible = false
+	_body.add_child(_smile_instance)
 
 	_status_label = Label.new()
 	_status_label.text = "Carregando modelo 3D..."
@@ -296,11 +329,17 @@ vec3 srgb_to_linear(vec3 c) {
 void fragment() {
 	float mark = COLOR.a;
 	ALBEDO = convert_srgb ? srgb_to_linear(COLOR.rgb) : COLOR.rgb;
-	ROUGHNESS = mix(0.72, 0.55, mark);
-	SPECULAR = 0.32;
-	RIM = 0.1;
-	RIM_TINT = 0.6;
+	ROUGHNESS = 0.9;
 	EMISSION = mark_color * mark * mark_glow;
+}
+// Sombreamento de desenho animado: duas faixas suaves de luz e um brilho na borda,
+// em vez da pele realista (aparência de boneco de massinha).
+void light() {
+	float ndl = dot(NORMAL, LIGHT);
+	float bands = smoothstep(-0.1, 0.12, ndl) * 0.5 + smoothstep(0.42, 0.58, ndl) * 0.5;
+	float shade = mix(0.55, 1.0, ATTENUATION);
+	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0) * 0.3;
+	DIFFUSE_LIGHT += LIGHT_COLOR / PI * (bands * shade * 0.72 + rim * bands);
 }
 """
 	var material := ShaderMaterial.new()
@@ -312,50 +351,20 @@ void fragment() {
 	return material
 
 
-## Olhos: esclera clara, íris castanha e pupila, desenhadas por shader a partir da direção do olhar.
-func _eye_material() -> ShaderMaterial:
+## Contorno de desenho: a malha um pouco "inflada", vista por dentro, numa cor escura.
+func _outline_shader_material() -> ShaderMaterial:
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
-render_mode cull_back;
-uniform vec3 center_left = vec3(0.045, 3.203, 0.03);
-uniform vec3 center_right = vec3(-0.045, 3.203, 0.03);
-uniform vec3 iris_color : source_color = vec3(0.45, 0.30, 0.17);
-varying vec3 local_pos;
-void vertex() { local_pos = VERTEX; }
-void fragment() {
-	vec3 c = local_pos.x < 0.0 ? center_right : center_left;
-	vec3 d = normalize(local_pos - c);
-	float t = dot(d, normalize(vec3(0.0, 0.04, 1.0)));
-	vec3 sclera = vec3(0.93, 0.91, 0.88);
-	float iris = smoothstep(0.855, 0.875, t);
-	float pupil = smoothstep(0.972, 0.978, t);
-	vec3 col = mix(sclera, iris_color * (0.8 + (1.0 - t) * 2.5), iris);
-	col = mix(col, vec3(0.03), pupil);
-	ALBEDO = col;
-	ROUGHNESS = 0.12;
-	SPECULAR = 0.7;
-}
+render_mode cull_front, unshaded, shadows_disabled;
+uniform vec3 outline_color : source_color = vec3(0.29, 0.23, 0.36);
+uniform float width = 0.007;
+void vertex() { VERTEX += NORMAL * width; }
+void fragment() { ALBEDO = outline_color; }
 """
 	var material := ShaderMaterial.new()
 	material.shader = shader
-	var eyes_mesh := _eyes_instance.mesh if _eyes_instance and _eyes_instance.mesh else load(EYES_PATH) as Mesh
-	if eyes_mesh:
-		var vertices: PackedVector3Array = eyes_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
-		var left := Vector3.ZERO
-		var right := Vector3.ZERO
-		var left_count := 0
-		var right_count := 0
-		for v in vertices:
-			if v.x < 0:
-				right += v
-				right_count += 1
-			else:
-				left += v
-				left_count += 1
-		if left_count > 0 and right_count > 0:
-			material.set_shader_parameter("center_left", left / left_count)
-			material.set_shader_parameter("center_right", right / right_count)
+	material.set_shader_parameter("outline_color", OUTLINE_COLOR)
 	return material
 
 
@@ -413,9 +422,20 @@ func sync(state: Dictionary) -> void:
 ## Classifica cada vértice da malha base uma única vez.
 func _label_vertices() -> void:
 	_vertex_regions.resize(_base_vertices.size())
+	_vertex_clothing.resize(_base_vertices.size())
+	_vertex_blush.resize(_base_vertices.size())
 	for i in _base_vertices.size():
-		var label := BodyRegions.classify(_base_vertices[i], _base_normals[i])
+		var p := _base_vertices[i]
+		var label := BodyRegions.classify(p, _base_normals[i])
 		_vertex_regions[i] = _region_index.get(label, -1)
+		_vertex_clothing[i] = BodyRegions.clothing(p, label, _base_normals[i])
+		# Bochechas rosadas: manchas suaves dos dois lados do nariz.
+		var blush := 0.0
+		if _base_normals[i].z > 0.2:
+			for cheek in BLUSH_CENTERS:
+				var d := Vector2(p.x - cheek.x, (p.y - cheek.y) * 1.3).length()
+				blush = maxf(blush, 1.0 - smoothstep(0.012, BLUSH_RADIUS, d))
+		_vertex_blush[i] = blush
 
 
 ## Lista de vizinhos de cada vértice (para suavizar as bordas do destaque).
@@ -505,7 +525,90 @@ func _apply_shape() -> void:
 		var triangle_mesh := TriangleMesh.new()
 		triangle_mesh.create_from_faces(faces)
 		_triangle_meshes[_gender] = triangle_mesh
+	_build_smile()
 	_refresh_colors()
+
+
+## Olhos grandes e redondos de personagem; acompanham a largura da cabeça junto com os olhos do modelo.
+func _add_button_eyes() -> void:
+	var black := StandardMaterial3D.new()
+	black.albedo_color = Color("1d1626")
+	black.roughness = 0.25
+	black.metallic_specular = 0.8
+	var white := StandardMaterial3D.new()
+	white.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	white.albedo_color = Color.WHITE
+	for side in [-1.0, 1.0]:
+		var eye := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 1.0
+		sphere.height = 2.0
+		sphere.radial_segments = 24
+		sphere.rings = 12
+		eye.mesh = sphere
+		eye.material_override = black
+		eye.scale = Vector3(0.021, 0.026, 0.012)
+		eye.position = Vector3(0.046 * side, 3.204, 0.069)
+		eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_eyes_instance.add_child(eye)
+		for spot in [[Vector3(-0.006, 0.009, 0.0095), 0.0055], [Vector3(0.006, -0.008, 0.0085), 0.0028]]:
+			var shine := MeshInstance3D.new()
+			var dot := SphereMesh.new()
+			dot.radius = spot[1]
+			dot.height = spot[1] * 2.0
+			dot.radial_segments = 12
+			dot.rings = 6
+			shine.mesh = dot
+			shine.material_override = white
+			shine.position = eye.position + spot[0]
+			shine.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_eyes_instance.add_child(shine)
+
+
+## Sorriso: tubo fino que acompanha a superfície da boca, com os cantos para cima.
+func _build_smile() -> void:
+	var triangles: TriangleMesh = _triangle_meshes.get(_gender)
+	if triangles == null:
+		return
+	var path := PackedVector3Array()
+	var segments := 16
+	for k in segments + 1:
+		var x := lerpf(-0.043, 0.043, float(k) / segments)
+		var y := 3.066 + 17.0 * x * x
+		var hit := triangles.intersect_ray(Vector3(x, y, 0.6), Vector3.FORWARD)
+		if hit.is_empty():
+			continue
+		path.append(hit.position + Vector3(0, 0, 0.0025))
+	if path.size() < 4:
+		_smile_instance.visible = false
+		return
+	var radius := 0.0048
+	var sides := 6
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rings: Array[PackedVector3Array] = []
+	for k in path.size():
+		var tangent := (path[mini(k + 1, path.size() - 1)] - path[maxi(k - 1, 0)]).normalized()
+		var up := Vector3.BACK.cross(tangent).normalized()
+		var side := tangent.cross(up).normalized()
+		# Pontas mais finas, como um traço de caneta.
+		var taper := 1.0 - pow(absf(float(k) / (path.size() - 1) * 2.0 - 1.0), 4.0) * 0.6
+		var ring := PackedVector3Array()
+		for s in sides:
+			var a := TAU * s / sides
+			ring.append(path[k] + (up * cos(a) + side * sin(a)) * radius * taper)
+		rings.append(ring)
+	for k in rings.size() - 1:
+		for s in sides:
+			var a := rings[k][s]
+			var b := rings[k][(s + 1) % sides]
+			var c := rings[k + 1][s]
+			var d := rings[k + 1][(s + 1) % sides]
+			for v in [a, c, b, b, c, d]:
+				surface.add_vertex(v)
+	surface.generate_normals()
+	_smile_instance.mesh = surface.commit()
+	_smile_instance.visible = not _loading
 
 
 ## Pinta pele, regiões marcadas e a região sob o ponteiro nas cores dos vértices.
@@ -526,7 +629,13 @@ func _refresh_colors() -> void:
 		region_tint[i] = maxf(region_tint[i], HOVER_WEIGHT)
 	_skin_material.set_shader_parameter("mark_color", mark)
 	_skin_material.set_shader_parameter("mark_glow", 0.25 if hc else MARK_GLOW)
-	var base_skin := skin.lerp(mark, 0.45) if whole else skin
+	_outline_material.set_shader_parameter("outline_color", Color.WHITE if hc else OUTLINE_COLOR)
+	var clothes: Array = CONTRAST_CLOTHES if hc else CLOTHES
+	var palette: Array[Color] = [skin, clothes[0], clothes[1], clothes[2], clothes[3]]
+	if whole:
+		for k in palette.size():
+			palette[k] = palette[k].lerp(mark, 0.45)
+	var blush_color := skin if hc else BLUSH_COLOR
 	var base_glow := 0.3 if whole else 0.0
 	var weights := PackedFloat32Array()
 	weights.resize(_vertex_regions.size())
@@ -539,7 +648,10 @@ func _refresh_colors() -> void:
 	colors.resize(_vertex_regions.size())
 	for i in _vertex_regions.size():
 		var w := weights[i]
-		var color := base_skin.lerp(mark, w)
+		var base: Color = palette[_vertex_clothing[i]]
+		if _vertex_blush[i] > 0.0:
+			base = base.lerp(blush_color, _vertex_blush[i] * 0.55)
+		var color := base.lerp(mark, w)
 		color.a = maxf(w, base_glow)
 		colors[i] = color
 

@@ -25,36 +25,89 @@ func eq(actual, expected, message: String) -> void:
 	check(actual == expected, "%s (esperado %s, obtido %s)" % [message, expected, actual])
 
 
-func _answer(state: Dictionary, key: String, value: String, next_step: int, spoken: String) -> Dictionary:
-	return Domain.reduce(state, {"type": "ANSWER", "key": key, "value": value, "next_step": next_step, "spoken_label": spoken})
-
-
 func _test_domain() -> void:
 	eq(Domain.PAIN_FACES.size(), 5, "escala de dor com 5 níveis")
+	eq(Domain.PAIN_WORDS.size(), 5, "uma palavra por nível de dor")
 	eq(Domain.WARNING_SIGNS.map(func(s): return s.label),
 		["Falta de ar", "Dor no peito", "Desmaio", "Dor de cabeça", "Cólica renal", "Dor de dente", "Febre Alta"], "sinais de alerta")
 
+	# Começa no visual infantil, numa página só, com 2 perguntas visíveis (dor e sinais).
 	var initial := Domain.initial_state()
-	var selected := Domain.reduce(initial, {"type": "SELECT_MODE", "mode": "kid"})
-	eq(initial.step, 0, "começa no passo 0")
-	eq(selected.step, 1, "modo abre passo 1")
-	eq(selected.mode, "kid", "modo criança")
-	eq(selected.announcement, "Vamos começar.", "anúncio inicial")
-	eq(selected.history, [0], "histórico após modo")
+	eq(initial.mode, "kid", "começa no modo Criança")
+	check(not initial.has("step") and not initial.has("history"), "sem passos nem histórico")
+	eq(Domain.visible_sections(initial.answers), ["dor", "alertas"], "perguntas visíveis no início")
+	eq(Domain.progress(initial.answers), [0, 2], "progresso inicial")
+	eq(Domain.next_section(initial.answers), "dor", "primeira pergunta")
 
-	var state := Domain.reduce(Domain.initial_state(), {"type": "SELECT_MODE", "mode": "std"})
-	var next := _answer(state, "bem", "Estou bem", 2, "Sim, estou bem")
-	eq(next.step, 2, "vai para dor")
-	eq(next.answers.bem, "Estou bem", "guarda bem-estar")
-	eq(next.announcement, "Você respondeu: Sim, estou bem.", "anúncio da resposta")
+	# Visual: Criança → Normal → Alto contraste → Criança.
+	var state := Domain.reduce(initial, {"type": "CYCLE_MODE"})
+	eq(state.mode, "std", "troca para Normal")
+	state = Domain.reduce(state, {"type": "CYCLE_MODE"})
+	eq(state.mode, "hc", "troca para Alto contraste")
+	eq(state.zoom, 1.2, "alto contraste aumenta a letra")
+	state = Domain.reduce(state, {"type": "CYCLE_MODE"})
+	eq(state.mode, "kid", "volta para Criança")
+	eq(state.zoom, 1.0, "letra normal fora do alto contraste")
 
-	state = Domain.initial_state()
-	state.step = 2
-	state.answers.local = ["Cabeça"]
-	next = _answer(state, "dor", "Não", 6, "Não")
-	eq(next.step, 6, "sem dor pula para alertas")
-	eq(next.answers.dor, "Não", "guarda sem dor")
-	eq(next.answers.local, [], "limpa regiões")
+	# Com dor: aparecem "onde" e "quanto" (no máximo 4 perguntas).
+	state = Domain.reduce(Domain.initial_state(), {"type": "ANSWER_PAIN", "value": "Sim"})
+	eq(state.answers.dor, "Sim", "guarda dor")
+	eq(Domain.visible_sections(state.answers), ["dor", "local", "intensidade", "alertas"], "4 perguntas com dor")
+	eq(Domain.next_section(state.answers, "dor"), "local", "depois da dor vem onde dói")
+	eq(Domain.spoken_after(state.answers, "dor", "Você respondeu: sim."), "Você respondeu: sim. Onde dói? Toque no boneco.", "fala a próxima pergunta")
+	state = Domain.reduce(state, {"type": "TOGGLE_LOCAL", "label": "Cabeça"})
+	state = Domain.reduce(state, {"type": "SET_INTENSITY", "value": 5})
+	eq(Domain.progress(state.answers), [3, 4], "3 de 4 respondidas")
+	eq(Domain.next_section(state.answers, "intensidade"), "alertas", "depois de quanto dói vem sinais")
+	eq(Domain.pain_spoken(5), "Dói 5 de 5: muito.", "dor falada")
+	state = Domain.reduce(state, {"type": "TOGGLE_ALERT", "label": "Falta de ar"})
+	check(Domain.is_complete(state.answers), "todas respondidas")
+	eq(Domain.next_section(state.answers, "alertas"), "resumo", "acabou: resumo")
+	eq(Domain.summary_rows(state.answers), [
+		["Sente dor", "Sim"], ["Onde dói", "Cabeça"], ["Quanto dói", "5 de 5 (muito)"], ["Sinais de alerta", "Falta de ar"],
+	], "linhas do resumo")
+	eq(Domain.warning_spoken_text(state.answers.alertas), "Sinais marcados: Falta de ar.", "sinais falados")
+
+	# Pular uma pergunta: a próxima sem resposta volta ao começo da lista.
+	var skipped := Domain.reduce(Domain.initial_state(), {"type": "ANSWER_PAIN", "value": "Sim"})
+	skipped = Domain.reduce(skipped, {"type": "SET_INTENSITY", "value": 2})
+	eq(Domain.next_section(skipped.answers, "intensidade"), "alertas", "segue para baixo")
+	skipped = Domain.reduce(skipped, {"type": "SET_NO_ALERTS"})
+	eq(Domain.next_section(skipped.answers, "alertas"), "local", "lembra a pergunta pulada")
+
+	# "Nada disso" é exclusivo, como "Corpo todo".
+	state = Domain.reduce(Domain.initial_state(), {"type": "TOGGLE_ALERT", "label": "Desmaio"})
+	state = Domain.reduce(state, {"type": "SET_NO_ALERTS"})
+	eq(state.answers.alertas, [Domain.NO_SIGNS], "nada disso substitui sinais")
+	check(not Domain.has_alerts(state.answers), "nada disso não é alerta")
+	eq(Domain.alerts_text(state.answers.alertas), "Nenhum", "resumo: nenhum")
+	eq(Domain.warning_spoken_text(state.answers.alertas), "Nenhum sinal de alerta.", "nada disso falado")
+	state = Domain.reduce(state, {"type": "TOGGLE_ALERT", "label": "Febre Alta"})
+	eq(state.answers.alertas, ["Febre Alta"], "sinal substitui nada disso")
+	state = Domain.reduce(state, {"type": "SET_NO_ALERTS"})
+	state = Domain.reduce(state, {"type": "SET_NO_ALERTS"})
+	eq(state.answers.alertas, [], "nada disso desmarca")
+	eq(Domain.alerts_text([]), "Nenhum informado", "sem resposta")
+
+	# Sem dor: some "onde" e "quanto", limpa as respostas e troca a lista de sinais.
+	state = Domain.reduce(Domain.initial_state(), {"type": "ANSWER_PAIN", "value": "Sim"})
+	state = Domain.reduce(state, {"type": "TOGGLE_LOCAL", "label": "Peito"})
+	state = Domain.reduce(state, {"type": "SET_INTENSITY", "value": 3})
+	state = Domain.reduce(state, {"type": "TOGGLE_ALERT", "label": "Dor no peito"})
+	state = Domain.reduce(state, {"type": "TOGGLE_ALERT", "label": "Falta de ar"})
+	state = Domain.reduce(state, {"type": "ANSWER_PAIN", "value": "Não"})
+	eq(state.answers.local, [], "limpa regiões")
+	eq(state.answers.intensidade, null, "limpa intensidade")
+	eq(state.answers.alertas, ["Falta de ar"], "remove sinais de dor ao responder que não dói")
+	eq(Domain.visible_sections(state.answers), ["dor", "alertas"], "sem dor: 2 perguntas")
+	var labels: Array = Domain.warning_signs_for(state.answers).map(func(s): return s.label)
+	eq(labels, ["Falta de ar", "Desmaio", "Febre", "Alergia", "Dormência", "Tontura"], "sinais sem dor")
+	for label in labels:
+		check(not label.begins_with("Dor ") and label != "Cólica renal", "sem opção de dor: " + label)
+	eq(Domain.summary_rows(state.answers), [["Sente dor", "Não"], ["Sinais de alerta", "Falta de ar"]], "resumo sem dor")
+	state = Domain.reduce(state, {"type": "SET_NO_ALERTS"})
+	state = Domain.reduce(state, {"type": "ANSWER_PAIN", "value": "Sim"})
+	eq(state.answers.alertas, [Domain.NO_SIGNS], "nada disso continua valendo")
 
 	state = Domain.reduce(Domain.initial_state(), {"type": "SET_WHOLE_BODY"})
 	eq(state.answers.local, [Domain.WHOLE_BODY], "corpo todo")
@@ -63,29 +116,9 @@ func _test_domain() -> void:
 	state = Domain.reduce(state, {"type": "TOGGLE_LOCAL", "label": "Peito"})
 	eq(state.answers.local, [], "desmarca região")
 
-	state = Domain.initial_state()
-	state.step = 3
-	state = Domain.reduce(state, {"type": "TOGGLE_LOCAL", "label": "Cabeça"})
-	state = Domain.reduce(state, {"type": "CONTINUE_LOCAL"})
-	state = Domain.reduce(state, {"type": "SET_INTENSITY", "value": 5})
-	state = _answer(state, "quando", "Há alguns dias", 6, "Há alguns dias")
-	state = Domain.reduce(state, {"type": "TOGGLE_ALERT", "label": "Falta de ar"})
-	state = Domain.reduce(state, {"type": "CONTINUE_ALERTS"})
-	eq(state.step, 7, "chega ao resumo")
-	eq(state.announcement, "Sinais marcados: Falta de ar.", "anúncio de sinais")
-	var answers: Dictionary = state.answers.duplicate(true)
-	answers.bem = "Não estou bem"
-	answers.dor = "Sim"
-	eq(Domain.summary_rows(answers), [
-		["Como está", "Não estou bem"], ["Sente dor", "Sim"], ["Onde dói", "Cabeça"],
-		["Intensidade", "5 de 5"], ["Quando começou", "Há alguns dias"], ["Sinais de alerta", "Falta de ar"],
-	], "linhas do resumo")
-
-	eq(Domain.warning_spoken_text([]), "Nenhum sinal de alerta.", "sem alertas falado")
-	answers = Domain.empty_answers()
-	answers.bem = "Estou bem"
-	answers.dor = "Não"
-	eq(Domain.summary_rows(answers), [["Como está", "Estou bem"], ["Sente dor", "Não"], ["Sinais de alerta", "Nenhum informado"]], "resumo sem dor")
+	state = Domain.reduce(Domain.initial_state(), {"type": "SET_NAME", "value": "Ana"})
+	eq(Domain.summary_rows(state.answers).back(), ["Nome", "Ana"], "nome no resumo")
+	check(Domain.generate_results_text(state.answers).contains("Nome: Ana"), "nome no texto enviado")
 
 	state = Domain.reduce(Domain.initial_state(), {"type": "SET_SIDE", "side": "back"})
 	eq(state.angle, 180.0, "costas = 180°")
@@ -97,17 +130,16 @@ func _test_domain() -> void:
 	state = Domain.reduce(state, {"type": "CHANGE_FIGURE_ZOOM", "amount": -10})
 	eq(state.figure_zoom, Domain.MIN_FIGURE_ZOOM, "zoom mínimo")
 
-	state = Domain.reduce(Domain.initial_state(), {"type": "SELECT_MODE", "mode": "hc"})
-	state = _answer(state, "bem", "Estou bem", 2, "Sim, estou bem")
-	state = Domain.reduce(state, {"type": "CORRECT"})
-	eq(state.step, 1, "corrigir volta ao passo 1")
-	eq(state.mode, "hc", "corrigir mantém modo")
-	eq(state.answers.bem, "", "corrigir limpa respostas")
-	eq(state.history, [0], "corrigir histórico")
+	# Começar de novo mantém visual e preferências.
+	state = Domain.reduce(Domain.initial_state(), {"type": "SET_MODE", "mode": "hc"})
+	state = Domain.reduce(state, {"type": "TOGGLE_VOICE"})
+	state = Domain.reduce(state, {"type": "ANSWER_PAIN", "value": "Sim"})
+	state = Domain.reduce(state, {"type": "SET_ANGLE", "angle": 200})
 	state = Domain.reduce(state, {"type": "NEW_TRIAGE"})
-	eq(state.step, 0, "nova triagem")
 	eq(state.mode, "hc", "nova triagem mantém modo")
-	eq(state.answers.alertas, [], "nova triagem limpa alertas")
+	eq(state.voice_enabled, false, "nova triagem mantém voz")
+	eq(state.answers, Domain.empty_answers(), "nova triagem limpa respostas")
+	eq(state.angle, 0.0, "nova triagem volta o boneco de frente")
 
 	# A+ e A− param nos limites em vez de voltar ao começo.
 	state = Domain.initial_state()
@@ -119,23 +151,6 @@ func _test_domain() -> void:
 	eq(state.zoom, Domain.MIN_TEXT_ZOOM, "A− para no mínimo")
 	state = Domain.reduce(state, {"type": "INCREASE_TEXT"})
 	eq(state.zoom, 1.0, "A+ depois do mínimo")
-
-	# Sem dor: passo 6 sem opções de dor e com febre, alergia, dormência e tontura.
-	state = Domain.reduce(Domain.initial_state(), {"type": "SELECT_MODE", "mode": "std"})
-	state = _answer(state, "bem", "Não estou bem", 2, "Não estou bem")
-	state = _answer(state, "dor", "Não", 6, "Não")
-	eq(state.step, 6, "sem dor vai direto ao passo 6")
-	var labels: Array = Domain.warning_signs_for(state.answers).map(func(s): return s.label)
-	eq(labels, ["Falta de ar", "Desmaio", "Febre", "Alergia", "Dormência", "Tontura"], "sinais sem dor")
-	for label in labels:
-		check(not label.begins_with("Dor ") and label != "Cólica renal", "sem opção de dor: " + label)
-	# Com dor continuam os sinais originais; trocar a resposta remove sinais que sumiram da lista.
-	state = Domain.initial_state()
-	state.answers.dor = "Sim"
-	state.answers.alertas = ["Dor no peito", "Falta de ar"]
-	state.step = 2
-	state = _answer(state, "dor", "Não", 6, "Não")
-	eq(state.answers.alertas, ["Falta de ar"], "remove sinais de dor ao responder que não dói")
 	state = Domain.reduce(state, {"type": "TOGGLE_THEME"})
 	eq(state.theme, "light", "tema auto → claro")
 
@@ -239,6 +254,19 @@ func _test_body_regions() -> void:
 	eq(back_list.size(), BodyRegions.FRONT_REGIONS.size() + 1, "lista das costas")
 	eq(back_list[back_list.find("Costas (embaixo)") + 1], "Bumbum", "bumbum depois das costas")
 	check(BodyRegions.is_back_label("Ombro direito (atrás)") and not BodyRegions.is_back_label("Peito"), "rótulos de costas")
+
+	# Roupinha do boneco: camiseta no peito, bermuda no bumbum e nas coxas, tênis nos pés, rosto à mostra.
+	var C := BodyRegions.Clothing
+	eq(BodyRegions.clothing(Vector3(0, 2.5, 0), "Peito"), C.SHIRT, "camiseta no peito")
+	eq(BodyRegions.clothing(Vector3(0, 2.5, 0), "Costas (em cima)"), C.SHIRT, "camiseta nas costas")
+	eq(BodyRegions.clothing(Vector3(0, 1.9, 0), "Barriga"), C.SHORTS, "bermuda abaixo da barra da camiseta")
+	eq(BodyRegions.clothing(Vector3(0.1, 1.85, 0), "Bumbum"), C.SHORTS, "bermuda no bumbum")
+	eq(BodyRegions.clothing(Vector3(0.3, 1.5, 0), "Coxa esquerda (atrás)"), C.SHORTS, "bermuda na coxa")
+	eq(BodyRegions.clothing(Vector3(0.3, 1.2, 0), "Coxa esquerda"), C.SKIN, "pele acima do joelho")
+	eq(BodyRegions.clothing(Vector3(0.45, 0.1, 0), "Pé esquerdo"), C.SHOES, "tênis")
+	eq(BodyRegions.clothing(Vector3(0, 3.13, 0.1), "Cabeça", Vector3(0, 0, 1)), C.SKIN, "rosto à mostra")
+	eq(BodyRegions.clothing(Vector3(0, 3.36, 0), "Cabeça", Vector3(0, 1, 0)), C.HAIR, "cabelo no topo")
+	eq(BodyRegions.clothing(Vector3(0, 3.15, -0.25), "Cabeça (atrás)", Vector3(0, 0, -1)), C.HAIR, "cabelo atrás")
 
 
 func _test_speech() -> void:

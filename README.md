@@ -33,15 +33,25 @@ godot --headless --path . -s res://tests/run_tests.gd
 | `scripts/domain.gd` | `src/domain.ts` — estado, reducer, resumo e textos falados |
 | `scripts/body_regions.gd` | `src/bodyRegions.ts` — mapeamento ponto 3D → região e marcadores |
 | `scripts/body_viewer.gd` | `src/ThreeBodyCanvas.tsx` — modelo 3D, luzes, arrastar para girar, tocar para marcar |
-| `scripts/main.gd` | `src/App.tsx` — página única rolável, passos 0–8, barra e tela de ajuda |
+| `scripts/main.gd` | `src/App.tsx` — página única rolável (perguntas, resumo e Cantinho dos sentidos), barra e tela de ajuda |
+| `scripts/sensory.gd` | Painel sensorial (bolhas, teclado de cores, respiração, pintura), sons gerados em código e estrelinhas ao responder |
 | `scripts/ui_kit.gd` | `src/index.css` — paletas (claro, escuro, Criança, Alto contraste), fontes e estilos |
-| `scripts/hero_art.gd`, `brand_mark.gd`, `progress_ring.gd` | Ilustração animada do topo, logotipo e anel de progresso |
+| `scripts/hero_art.gd`, `brand_mark.gd` | Ilustração animada do topo e logotipo |
 | `models/makehuman-body.obj` | Só a malha `body` de `public/models/makehuman-base.obj`, já normalizada (altura 3,45, pés em y = 0) |
 
 ## Funcionalidades mantidas
 
-- Fluxo em 8 passos com histórico ("jornada"), **Voltar**, **Corrigir**, **Nova triagem** e resumo.
-- Modos **Normal**, **Criança** e **Letra grande e alto contraste**; tema Auto/Claro/Escuro (Auto segue o sistema); **A+**.
+- **Página única, só rolando:** as perguntas ficam uma embaixo da outra, sem trocar de tela. Responder
+  solta estrelinhas, fala a próxima pergunta e rola até ela com suavidade; dá para trocar qualquer resposta
+  rolando de volta. Botões **Começar** (topo), **Próxima pergunta** e **Começar de novo**.
+- **Poucas perguntas (no máximo 4):** Está doendo? → Onde dói? → Quanto dói? → Sinais de alerta (com
+  "Nada disso"). Sem dor, são só 2. Estrelas mostram quantas faltam; o resumo fica sempre no fim da página.
+- **Cantinho dos sentidos:** painel sensorial para a criança brincar enquanto espera (pensado para
+  5–10 minutos no total): estourar bolhas, teclado de cores (Dó a Dó), "Respire comigo" e pintura mágica.
+  Sons gerados no próprio app (sem arquivos de áudio), com botão para desligar; botão **🎨 Brincar** no topo.
+- **Boneco amigável:** sombreamento de desenho animado com contorno, camiseta, bermuda e tênis pintados,
+  cabelo, olhos de botão com brilho, bochechas rosadas e sorriso.
+- Visual **Criança** (padrão), **Normal** e **Alto contraste**, trocado pelo botão do topo; tema Auto/Claro/Escuro (Auto segue o sistema); **A+**.
 - **Voz** em pt-BR (`scripts/speech.gd`). Cada fala começa 0,6 s depois do evento; se outra chegar antes,
   só a mais recente é dita.
   - **No PC:** voz neural [Piper](https://github.com/rhasspy/piper) `pt_BR-faber-medium`, offline (pasta `tts/`,
@@ -57,10 +67,10 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 ## Mudanças em relação ao app original
 
-- **Sem dor → passo 6 adaptado:** quem responde "Não" no passo 2 vai direto aos sinais de alerta, sem as opções
+- **Sem dor → sinais adaptados:** quem responde "Não dói" vai direto aos sinais de alerta, sem as opções
   de dor (Dor no peito, Dor de cabeça, Dor de dente, Cólica renal) e com Falta de ar, Desmaio, Febre, Alergia,
   Dormência e Tontura.
-- **Cabeçalho fixo:** Voltar, tema, voz e tamanho da letra ficam sempre visíveis durante a rolagem.
+- **Cabeçalho fixo:** Brincar, visual, tema, voz e tamanho da letra ficam sempre visíveis durante a rolagem.
 - **A− e A+:** diminuem/aumentam a letra entre 80% e 160%, sem voltar ao começo.
 - **Mapa do corpo mais preciso:** regiões por articulação (ombro, braço, cotovelo, antebraço, mão, coxa, joelho,
   perna, pé — incluindo o peito do pé), frente e costas decididas pela superfície tocada. Cada vértice da malha
@@ -87,7 +97,7 @@ ambiente.
   da região aparece depois do toque (não há "passar o mouse" em telas de toque).
 - Voz: a do sistema (no Android, o motor de voz do Google em pt-BR). O Piper não roda em celular nem na web.
 - E-mail e SMS abrem os apps do aparelho.
-- Botão/gesto "voltar" do Android: fecha a ajuda, volta um passo ou, no início, sai do app.
+- Botão/gesto "voltar" do Android: fecha a ajuda, volta ao topo da página ou, no topo, sai do app.
 - Teclado virtual: ao digitar o nome, a página rola para o campo não ficar escondido.
 - Nenhuma permissão é pedida (nem internet).
 
