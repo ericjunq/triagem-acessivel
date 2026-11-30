@@ -3,7 +3,6 @@ extends SubViewportContainer
 ## Modelo humano 3D interativo. Equivalente a `src/ThreeBodyCanvas.tsx`, com melhorias:
 ## - arrastar na horizontal gira a figura; na vertical inclina a câmera (ver de cima/de baixo);
 ## - roda do mouse / pinça amplia em direção ao ponteiro; botão direito ou dois dedos deslocam;
-## - atalhos de vista (corpo inteiro, cabeça, tronco, braços, pernas, pés);
 ## - passar o mouse realça a região e mostra o nome; tocar/clicar marca a região.
 ## As regiões são pintadas direto nos vértices da malha: a área destacada é exatamente a área clicável.
 

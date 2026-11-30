@@ -198,7 +198,7 @@ func dispatch(action: Dictionary) -> void:
 	var previous := state
 	state = Domain.reduce(state, action)
 	var type: String = action.type
-	if type in LIGHT_ACTIONS and state.step == 3 and _refs.has("slider"):
+	if type in LIGHT_ACTIONS and state.step == 3 and _refs.has("continue_button"):
 		_refresh_body_step()
 	elif type == "SET_NAME":
 		_refresh_summary()
@@ -1396,7 +1396,6 @@ func _build_body_step() -> Control:
 	])
 	view_toggle.accessibility_name = "Vista do corpo"
 	step.add_child(_margin(view_toggle, 0, 0, 13, 0))
-	step.add_child(_build_figure_card())
 
 	var selected_style := UiKit.box(pal.accent_soft, 13, UiKit.mix(pal.accent, 42, pal.line), 1, Vector4(11, 14, 11, 14))
 	var selected_label := _label("", 0.81, pal.accent_dark if not pal.dark else pal.accent, 730)
@@ -1406,11 +1405,7 @@ func _build_body_step() -> Control:
 	selected_panel.custom_minimum_size.y = 44
 	step.add_child(_margin(selected_panel, 13, 0, 13, 0))
 
-	var list := _vbox(10 if _layout == 2 else 11)
-	var continue_button := _primary("Continuar", func(): dispatch({"type": "CONTINUE_LOCAL"}), "local-continue", state.answers.local.is_empty())
-	_refs.continue_button = continue_button
-	list.add_child(continue_button)
-	step.add_child(list)
+	step.add_child(_build_figure_card())
 
 	_refresh_body_step()
 	return _margin(step, 0, _pad, 22 if _layout == 2 else 28, _pad)
@@ -1437,27 +1432,12 @@ func _build_figure_card() -> Control:
 
 	var stage := _hbox(0)
 	stage.alignment = BoxContainer.ALIGNMENT_CENTER
-	var viewer_height := 400.0 if _layout == 2 else 470.0
+	var viewer_height := 360.0 if _layout == 2 else 420.0
 	var available := _section_width() - 2 * _pad - 22
 	_body_viewer.custom_minimum_size = Vector2(minf(560, available), viewer_height)
 	_body_viewer.set_theme_colors(pal.card, pal.ink, pal.line, fs(0.78))
 	stage.add_child(_body_viewer)
 	card.add_child(_margin(stage, 8, 10, 0, 10))
-
-	# Atalhos de vista: aproximam e inclinam a câmera para cada parte do corpo.
-	var views := HFlowContainer.new()
-	views.alignment = FlowContainer.ALIGNMENT_CENTER
-	views.add_theme_constant_override("h_separation", 6)
-	views.add_theme_constant_override("v_separation", 6)
-	views.accessibility_name = "Ver parte do corpo"
-	for view_id in BodyViewer.VIEWS:
-		var view_name: String = BodyViewer.VIEWS[view_id].label
-		var id: String = view_id
-		var chip := _small_control(view_name, func():
-			_body_viewer.show_view(id)
-			_speak("Vendo: %s." % view_name), "view-" + id, "Ver %s" % view_name.to_lower())
-		views.add_child(chip)
-	card.add_child(_margin(views, 10, 12, 4, 12))
 
 	# Lista acessível de regiões (equivale ao <details>).
 	var picker := _vbox(0)
@@ -1479,63 +1459,22 @@ func _build_figure_card() -> Control:
 	picker.add_child(_margin(flow, 7, 0, 7, 0))
 	card.add_child(_margin(picker, 0, 15, 12, 15))
 
-	# Controles de rotação e zoom.
-	var controls := _vbox(13)
-	# "Corpo todo ou não sei" fica logo acima da barra de rotação.
+	var continue_button := _primary("Continuar", func(): dispatch({"type": "CONTINUE_LOCAL"}), "local-continue", state.answers.local.is_empty())
+	_refs.continue_button = continue_button
+	card.add_child(_margin(continue_button, 0, 15, 11, 15))
+
+	var controls := _vbox(0)
 	var whole := _choice("🧍", Domain.WHOLE_BODY, func():
 		dispatch({"type": "SET_WHOLE_BODY"})
 		_speak(Domain.WHOLE_BODY + "."), "whole-body", state.answers.local.has(Domain.WHOLE_BODY), true)
 	_refs.whole_body = whole
 	controls.add_child(whole)
 
-	var range_box := _vbox(3)
-	var range_head := _hbox(0)
-	range_head.add_child(_label("Rotação", 0.75, pal.muted, 400, false))
-	range_head.add_child(_spacer())
-	var angle_label := _label("", 0.75, pal.accent, 800, false)
-	_refs.angle_label = angle_label
-	range_head.add_child(angle_label)
-	range_box.add_child(range_head)
-	var slider := HSlider.new()
-	slider.min_value = 0
-	slider.max_value = 360
-	slider.step = 5
-	slider.value = state.angle
-	slider.focus_mode = Control.FOCUS_ALL
-	slider.mouse_default_cursor_shape = Control.CURSOR_HSIZE
-	slider.add_theme_stylebox_override("slider", UiKit.box(pal.line, 3, Color.TRANSPARENT, 0, Vector4(2.5, 0, 2.5, 0)))
-	slider.add_theme_stylebox_override("grabber_area", UiKit.box(pal.accent, 3, Color.TRANSPARENT, 0, Vector4(2.5, 0, 2.5, 0)))
-	slider.add_theme_stylebox_override("grabber_area_highlight", UiKit.box(pal.accent, 3, Color.TRANSPARENT, 0, Vector4(2.5, 0, 2.5, 0)))
-	slider.add_theme_stylebox_override("focus", UiKit.focus_ring(pal.coral, 6, 2))
-	slider.add_theme_icon_override("grabber", _slider_grabber(pal.accent, 18))
-	slider.add_theme_icon_override("grabber_highlight", _slider_grabber(pal.accent, 20))
-	slider.value_changed.connect(func(value: float): dispatch({"type": "SET_ANGLE", "angle": value}))
-	_register_focus(slider, "rotation-slider")
-	_refs.slider = slider
-	range_box.add_child(slider)
-	controls.add_child(range_box)
-
-	var zoom_row := _hbox(7)
-	zoom_row.accessibility_name = "Zoom da figura"
-	var zoom_label := _label("Aproximar figura", 0.75, pal.muted, 400, false)
-	zoom_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	zoom_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	zoom_row.add_child(zoom_label)
-	var zoom_value := _label("", 0.75, pal.accent, 800, false)
-	zoom_value.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_refs.zoom_value = zoom_value
-	zoom_row.add_child(zoom_value)
-	zoom_row.add_child(_round_button("−", func(): dispatch({"type": "CHANGE_FIGURE_ZOOM", "amount": -0.5}), "zoom-out", "Afastar figura"))
-	zoom_row.add_child(_round_button("+", func(): dispatch({"type": "CHANGE_FIGURE_ZOOM", "amount": 0.5}), "zoom-in", "Aproximar figura"))
-	controls.add_child(zoom_row)
-
 	var controls_style := UiKit.box(UiKit.mix(pal.page, 45, pal.card), 0, pal.line, 0,
-		Vector4(10, 11, 13, 11) if _layout == 2 else Vector4(12, 16, 16, 16))
-	controls_style.border_width_top = 1
-	controls_style.border_color = pal.line
+		Vector4(8, 11, 8, 11) if _layout == 2 else Vector4(10, 16, 10, 16))
 	card.add_child(_panel(controls_style, controls))
 
-	var note := _label("Arraste para os lados para girar e para cima ou para baixo para inclinar. Use os atalhos de vista, a roda do mouse, dois dedos ou os botões + e − para aproximar; com o botão direito do mouse, arraste para mover. Passe o mouse para ver o nome da região. Modelo 3D interativo para indicar regiões. É uma referência visual e não substitui avaliação profissional.", 0.7, pal.muted)
+	var note := _label("Arraste para os lados para girar e para cima ou para baixo para inclinar. Use dois dedos para aproximar, afastar e deslocar; no computador, use a roda do mouse. Passe o mouse para ver o nome da região. Toque em uma região para marcá-la. Modelo 3D interativo para indicar regiões. É uma referência visual e não substitui avaliação profissional.", 0.7, pal.muted)
 	card.add_child(_margin(note, 10, 15, 12, 15))
 
 	var card_style := UiKit.box(UiKit.mix(pal.page, 65, pal.card), 22, pal.line, 1, Vector4(1, 1, 1, 1))
@@ -1544,9 +1483,9 @@ func _build_figure_card() -> Control:
 	return panel
 
 
-## Atualiza o passo 3 sem reconstruir a tela (para não interromper o arraste do controle de rotação).
+## Atualiza o passo 3 sem reconstruir a tela, preservando a interação com o modelo.
 func _refresh_body_step() -> void:
-	if not _refs.has("slider"):
+	if not _refs.has("continue_button"):
 		return
 	var front: bool = state.side == "front"
 	_body_viewer.sync(state)
@@ -1556,11 +1495,6 @@ func _refresh_body_step() -> void:
 		if is_instance_valid(button):
 			button.set_pressed_no_signal(pair[1])
 	(_refs.caption as Label).text = "Vista frontal" if front else "Vista posterior"
-	(_refs.angle_label as Label).text = "%s°" % _fmt_num(state.angle)
-	var slider: HSlider = _refs.slider
-	slider.set_value_no_signal(state.angle)
-	slider.accessibility_name = "Rotação do corpo: %s graus" % _fmt_num(state.angle)
-	(_refs.zoom_value as Label).text = "%s×" % _fmt_num(snappedf(state.figure_zoom, 0.1)).replace(".", ",")
 
 	var local: Array = state.answers.local
 	(_refs.selected_label as Label).text = " · ".join(local) if not local.is_empty() else "Nada marcado ainda"

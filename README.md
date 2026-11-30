@@ -57,22 +57,19 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 ## Mudanças em relação ao app original
 
-- **Sem dor → passo 6 adaptado:** quem responde "Não" no passo 2 vai direto aos sinais de alerta, sem as opções
-  de dor (Dor no peito, Dor de cabeça, Dor de dente, Cólica renal) e com Falta de ar, Desmaio, Febre, Alergia,
-  Dormência e Tontura.
+- **Passo 6 — sinais de alerta:** Vômito e Tontura substituem as opções de dor que não podem ser indicadas no
+  mapa corporal. Quem responde "Não" no passo 2 também vê Febre, Alergia e Dormência.
 - **Cabeçalho fixo:** Voltar, tema, voz e tamanho da letra ficam sempre visíveis durante a rolagem.
 - **A− e A+:** diminuem/aumentam a letra entre 80% e 160%, sem voltar ao começo.
 - **Mapa do corpo mais preciso:** regiões por articulação (ombro, braço, cotovelo, antebraço, mão, coxa, joelho,
   perna, pé — incluindo o peito do pé), frente e costas decididas pela superfície tocada. Cada vértice da malha
   recebe uma região uma única vez; o clique usa o triângulo tocado e o destaque pinta os mesmos vértices, então a
   área destacada é exatamente a área clicável. Passar o mouse realça a região e mostra o nome.
-- **Câmera:** arrastar para os lados gira; para cima/baixo inclina (ver o pé de cima, por exemplo); roda do mouse,
-  pinça ou botões + e − aproximam (até 4×) no ponto indicado; botão direito ou dois dedos deslocam.
-  Atalhos de vista: Corpo inteiro, Cabeça, Tronco, Braços, Pernas e Pés.
+- **Câmera:** arrastar para os lados gira; para cima/baixo inclina (ver o pé de cima, por exemplo); a roda do
+  mouse ou pinça aproxima; botão direito ou dois dedos deslocam.
 - **Desenho do corpo:** pele fosca, oclusão ambiente, sombra suave no chão e
   olhos com íris (`models/makehuman-eyes.obj`, extraídos do mesmo modelo MakeHuman).
-- **"Corpo todo ou não sei"** fica acima da barra de rotação (no lugar de −30°/Frente/Costas/+30°) e,
-  quando marcado, tinge o corpo inteiro.
+- **"Corpo todo ou não sei"** continua disponível no mapa corporal e, quando marcado, tinge o corpo inteiro.
 
 ## Celular (Android/iOS) e web
 

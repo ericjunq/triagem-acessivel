@@ -9,18 +9,16 @@ const PAIN_FACES: Array[String] = ["🙂", "😐", "😕", "😣", "😭"]
 
 const WARNING_SIGNS: Array[Dictionary] = [
 	{"icon": "😮‍💨", "label": "Falta de ar"},
-	{"icon": "🫀", "label": "Dor no peito"},
+	{"icon": "🤮", "label": "Vômito"},
 	{"icon": "😵", "label": "Desmaio"},
-	{"icon": "🤕", "label": "Dor de cabeça"},
-	{"icon": "🪨", "label": "Cólica renal"},
-	{"icon": "🦷", "label": "Dor de dente"},
+	{"icon": "😵‍💫", "label": "Tontura"},
 	{"icon": "🤒", "label": "Febre Alta"},
 ]
 
-## Sinais mostrados quando a pessoa diz que NÃO sente dor: sem as opções de dor,
-## com febre, alergia, dormência e tontura.
+## Sinais mostrados quando a pessoa diz que NÃO sente dor.
 const NO_PAIN_SIGNS: Array[Dictionary] = [
 	{"icon": "😮‍💨", "label": "Falta de ar"},
+	{"icon": "🤮", "label": "Vômito"},
 	{"icon": "😵", "label": "Desmaio"},
 	{"icon": "🤒", "label": "Febre"},
 	{"icon": "🤧", "label": "Alergia"},

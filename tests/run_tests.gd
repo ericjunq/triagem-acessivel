@@ -32,7 +32,7 @@ func _answer(state: Dictionary, key: String, value: String, next_step: int, spok
 func _test_domain() -> void:
 	eq(Domain.PAIN_FACES.size(), 5, "escala de dor com 5 níveis")
 	eq(Domain.WARNING_SIGNS.map(func(s): return s.label),
-		["Falta de ar", "Dor no peito", "Desmaio", "Dor de cabeça", "Cólica renal", "Dor de dente", "Febre Alta"], "sinais de alerta")
+		["Falta de ar", "Vômito", "Desmaio", "Tontura", "Febre Alta"], "sinais de alerta")
 
 	var initial := Domain.initial_state()
 	var selected := Domain.reduce(initial, {"type": "SELECT_MODE", "mode": "kid"})
@@ -126,16 +126,16 @@ func _test_domain() -> void:
 	state = _answer(state, "dor", "Não", 6, "Não")
 	eq(state.step, 6, "sem dor vai direto ao passo 6")
 	var labels: Array = Domain.warning_signs_for(state.answers).map(func(s): return s.label)
-	eq(labels, ["Falta de ar", "Desmaio", "Febre", "Alergia", "Dormência", "Tontura"], "sinais sem dor")
+	eq(labels, ["Falta de ar", "Vômito", "Desmaio", "Febre", "Alergia", "Dormência", "Tontura"], "sinais sem dor")
 	for label in labels:
 		check(not label.begins_with("Dor ") and label != "Cólica renal", "sem opção de dor: " + label)
-	# Com dor continuam os sinais originais; trocar a resposta remove sinais que sumiram da lista.
+	# Ao mudar a resposta, remove seleções que não existem mais na lista de sinais.
 	state = Domain.initial_state()
 	state.answers.dor = "Sim"
-	state.answers.alertas = ["Dor no peito", "Falta de ar"]
+	state.answers.alertas = ["Febre Alta", "Falta de ar"]
 	state.step = 2
 	state = _answer(state, "dor", "Não", 6, "Não")
-	eq(state.answers.alertas, ["Falta de ar"], "remove sinais de dor ao responder que não dói")
+	eq(state.answers.alertas, ["Falta de ar"], "remove sinais indisponíveis ao responder que não dói")
 	state = Domain.reduce(state, {"type": "TOGGLE_THEME"})
 	eq(state.theme, "light", "tema auto → claro")
 
