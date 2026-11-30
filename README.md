@@ -96,6 +96,9 @@ ambiente.
 Configuração já pronta: `export_presets.cfg` (pacote `com.triagemacessivel.app`, arm64-v8a e armeabi-v7a,
 ícones adaptativos em `icons/`) e `tools/build_android.sh`.
 
+APK gerado neste computador: [Baixar APK para Android](build/android/triagem-acessivel.apk).
+O arquivo está em `build/`, que não é publicado no GitHub.
+
 ```sh
 tools/build_android.sh            # gera build/android/triagem-acessivel.apk
 tools/build_android.sh --install  # gera, instala e abre no celular conectado por USB
