@@ -8,6 +8,7 @@ var _count := 0
 
 func _init() -> void:
 	_test_domain()
+	_test_kid_domain()
 	_test_body_regions()
 	_test_speech()
 	print("%d verificações, %d falhas" % [_count, _failures])
@@ -138,6 +139,22 @@ func _test_domain() -> void:
 	eq(state.answers.alertas, ["Falta de ar"], "remove sinais indisponíveis ao responder que não dói")
 	state = Domain.reduce(state, {"type": "TOGGLE_THEME"})
 	eq(state.theme, "light", "tema auto → claro")
+
+
+func _test_kid_domain() -> void:
+	var state := KidDomain.initial_state()
+	eq(state.mode, "kid", "experiência infantil inicia no modo criança")
+	eq(KidDomain.visible_sections(state.answers), ["dor", "alertas"], "perguntas iniciais da criança")
+
+	state.answers.local = ["Cabeça"]
+	state.answers.intensidade = 3
+	state = KidDomain.reduce(state, {"type": "ANSWER_PAIN", "value": "Não"})
+	eq(state.answers.local, [], "sem dor limpa regiões na experiência infantil")
+	eq(state.answers.intensidade, null, "sem dor limpa intensidade na experiência infantil")
+	eq(KidDomain.visible_sections(state.answers), ["dor", "alertas"], "sem dor oculta perguntas de localização")
+
+	state = KidDomain.reduce(state, {"type": "SET_NO_ALERTS"})
+	eq(state.answers.alertas, [KidDomain.NO_SIGNS], "nenhum sinal na experiência infantil")
 
 
 var _mesh_vertices: PackedVector3Array

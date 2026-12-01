@@ -26,6 +26,7 @@ var _hero_art: HeroArt
 var _question_card: PanelContainer
 var _alert_dialog: AcceptDialog
 var _resize_timer: Timer
+var _child_experience: Control
 
 var _refs := {}
 var _focus_keys := {}
@@ -147,6 +148,34 @@ func handle_back_request() -> void:
 		dispatch({"type": "BACK"})
 	else:
 		get_tree().quit()
+
+
+func _open_child_experience() -> void:
+	if is_instance_valid(_child_experience):
+		return
+	_stop_speaking()
+	_header_bar.get_parent().visible = false
+	_urgent_bar.visible = false
+	_child_experience = Control.new()
+	_child_experience.set_script(preload("res://scripts/child_experience.gd"))
+	_child_experience.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_child_experience.mouse_filter = Control.MOUSE_FILTER_STOP
+	_child_experience.connect("return_to_modes", Callable(self, "_close_child_experience"))
+	add_child(_child_experience)
+
+
+func _close_child_experience() -> void:
+	if not is_instance_valid(_child_experience):
+		return
+	_child_experience.queue_free()
+	_child_experience = null
+	_header_bar.get_parent().visible = true
+	_urgent_bar.visible = true
+	state.mode = "std"
+	state.step = 0
+	state.history = []
+	state.answers = Domain.empty_answers()
+	_render()
 
 
 var _keyboard_height := 0
@@ -1083,7 +1112,7 @@ func _build_step_content() -> Array:
 		0:
 			return [_choice_list([
 				_choice("🙂", "Normal", func(): dispatch({"type": "SELECT_MODE", "mode": "std"}), "mode-std"),
-				_choice("🎈", "Criança", func(): dispatch({"type": "SELECT_MODE", "mode": "kid"}), "mode-kid"),
+				_choice("🎈", "Criança", _open_child_experience, "mode-kid"),
 				_choice("🔍", "Letra grande e alto contraste", func(): dispatch({"type": "SELECT_MODE", "mode": "hc"}), "mode-hc"),
 			])]
 		1:

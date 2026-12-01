@@ -34,6 +34,7 @@ godot --headless --path . -s res://tests/run_tests.gd
 | `scripts/body_regions.gd` | `src/bodyRegions.ts` — mapeamento ponto 3D → região e marcadores |
 | `scripts/body_viewer.gd` | `src/ThreeBodyCanvas.tsx` — modelo 3D, luzes, arrastar para girar, tocar para marcar |
 | `scripts/main.gd` | `src/App.tsx` — página única rolável, passos 0–8, barra e tela de ajuda |
+| `scripts/child_experience.gd`, `scripts/kid_domain.gd`, `scripts/kid_body_viewer.gd`, `scripts/kid_body_regions.gd`, `scripts/sensory.gd` | Experiência infantil aprovada: perguntas em página única, mapa corporal e painel sensorial |
 | `scripts/ui_kit.gd` | `src/index.css` — paletas (claro, escuro, Criança, Alto contraste), fontes e estilos |
 | `scripts/hero_art.gd`, `brand_mark.gd`, `progress_ring.gd` | Ilustração animada do topo, logotipo e anel de progresso |
 | `models/makehuman-body.obj` | Só a malha `body` de `public/models/makehuman-base.obj`, já normalizada (altura 3,45, pés em y = 0) |
@@ -41,7 +42,7 @@ godot --headless --path . -s res://tests/run_tests.gd
 ## Funcionalidades mantidas
 
 - Fluxo em 8 passos com histórico ("jornada"), **Voltar**, **Corrigir**, **Nova triagem** e resumo.
-- Modos **Normal**, **Criança** e **Letra grande e alto contraste**; tema Auto/Claro/Escuro (Auto segue o sistema); **A+**.
+- Modos **Normal** e **Letra grande e alto contraste** com fluxo em etapas; **Criança** abre a experiência infantil aprovada em página única com painel sensorial. Tema Auto/Claro/Escuro (Auto segue o sistema); **A+**.
 - **Voz** em pt-BR (`scripts/speech.gd`). Cada fala começa 0,6 s depois do evento; se outra chegar antes,
   só a mais recente é dita.
   - **No PC:** voz neural [Piper](https://github.com/rhasspy/piper) `pt_BR-faber-medium`, offline (pasta `tts/`,
